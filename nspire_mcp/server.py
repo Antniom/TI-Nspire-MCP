@@ -420,7 +420,7 @@ def create_server(
             "Low-level escape hatch: send a sequence of keyboard chords (e.g. `['ctrl+i', '1']`, "
             "`['up', 'enter']`, `['escape']`) to the 'main' or 'script_editor' TI-Nspire window. "
             "Only named keys (enter, tab, escape, space, backspace, delete, insert, up, down, left, right, "
-            "home, end, pageup, pagedown, f1..f12, ctrl, alt, shift, win) and single ASCII letters/digits "
+            "home, end, pageup, pagedown, f1..f12, ctrl, alt, shift; the Windows key is not allowed) and single ASCII letters/digits "
             "(a-z, 0-9) are allowed — arbitrary text/punctuation is rejected because non-US keyboard layouts "
             "break synthetic typing (use `nspire_paste_text` for text). "
             "Limitations: steals desktop focus; one GUI action at a time."
