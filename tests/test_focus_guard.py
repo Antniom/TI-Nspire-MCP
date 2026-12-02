@@ -168,7 +168,7 @@ def test_send_key_chord_aborts_without_sending_when_focus_left(
 ) -> None:
     monkeypatch.setattr(win_mod, "get_foreground_pid", lambda: 9999)
     sent: list[object] = []
-    monkeypatch.setattr(input_mod, "_send_inputs", lambda events: sent.append(events))
+    monkeypatch.setattr(input_mod, "_send_inputs", lambda events, **_kw: sent.append(events))
 
     with pytest.raises(NspireError) as exc_info:
         input_mod.send_key_chord("ctrl+a", expected_pid=4242)
@@ -185,7 +185,7 @@ def test_send_keys_aborts_mid_sequence_when_user_switches_window(
     monkeypatch.setattr(input_mod.time, "sleep", lambda _s: None)
     monkeypatch.setattr(input_mod, "_make_key_input", lambda vk, key_up=False: (vk, key_up))
     sent_batches: list[list[object]] = []
-    monkeypatch.setattr(input_mod, "_send_inputs", lambda events: sent_batches.append(list(events)))
+    monkeypatch.setattr(input_mod, "_send_inputs", lambda events, **_kw: sent_batches.append(list(events)))
 
     with pytest.raises(NspireError) as exc_info:
         input_mod.send_keys(["enter", "escape"], expected_pid=4242)
@@ -241,7 +241,13 @@ def test_driver_paste_and_input_methods_abort_when_focus_leaves(
     clipboard_writes: list[str] = []
     monkeypatch.setattr(nspire_mod, "set_clipboard_text", lambda text: clipboard_writes.append(text))
     sent_inputs: list[object] = []
-    monkeypatch.setattr(input_mod, "_send_inputs", lambda events: sent_inputs.append(events))
+    # Only count input that obeys the guard; deadline-exempt modifier key-ups (safety release
+    # sent when every action ends) are allowed and ignored here.
+    monkeypatch.setattr(
+        input_mod,
+        "_send_inputs",
+        lambda events, enforce_deadline=True: sent_inputs.append(events) if enforce_deadline else None,
+    )
 
     with pytest.raises(NspireError) as exc_paste:
         driver.paste_text("print('hi')")

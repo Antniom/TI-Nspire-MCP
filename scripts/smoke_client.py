@@ -42,7 +42,7 @@ async def main(gui: bool):
             print("\n== syntax\n", show(res))
             if gui:
                 print("\n== status\n", show(await s.call_tool("nspire_status", {})))
-                for e, a in [("sqrt(2)*3+1/7", False), ("sqrt(2)*3+1/7", True), ("1/0+", False)]:
+                for e, a in [("sqrt(2)*3+1/7", False), ("sqrt(2)*3+1/7", True), ("1/0+", False), ("5", False), ("2^10", False)]:
                     res = await s.call_tool("nspire_calculate", {"expression": e, "approximate": a})
                     print(f"\n== calc {e} approx={a}\n", show(res))
                 code = (
@@ -51,7 +51,7 @@ async def main(gui: bool):
                     "  gc:drawString(\"SMOKE \" .. platform.apiLevel, 20, 40)\n"
                     "end\nprint(\"smoke-ok\")\n"
                 )
-                res = await s.call_tool("nspire_run_lua_script", {"code": code, "title": "smoke"})
+                res = await s.call_tool("nspire_run_lua_script", {"code": code, "title": "smoke", "new_page": True})
                 print("\n== run lua\n", show(res))
                 res = await s.call_tool("nspire_run_lua_script", {"code": "error('boom')", "title": "smoke"})
                 print("\n== run lua runtime error\n", show(res))

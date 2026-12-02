@@ -17,6 +17,8 @@ from typing import Callable
 
 from .errors import FOCUS_LOST_ERROR, NspireError
 
+from .deadline import dsleep
+
 LOGGER = logging.getLogger(__name__)
 
 MAIN_WINDOW_CLASS = "SunAwtFrame"
@@ -307,7 +309,7 @@ def focus_window(hwnd: int, settle_s: float = 0.12) -> WindowInfo:
     def _attempt_focus_once() -> None:
         if win32gui.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            time.sleep(0.15)
+            dsleep(0.15)
 
         fg_hwnd = win32gui.GetForegroundWindow()
         if fg_hwnd != hwnd:
@@ -350,7 +352,7 @@ def focus_window(hwnd: int, settle_s: float = 0.12) -> WindowInfo:
                         pass
 
         if settle_s > 0:
-            time.sleep(settle_s)
+            dsleep(settle_s)
 
     def _foreground_matches_target_pid() -> bool:
         fg_now = win32gui.GetForegroundWindow()
@@ -398,4 +400,4 @@ def wait_for_window(
             return win
         if time.monotonic() >= deadline:
             return None
-        time.sleep(poll_interval)
+        dsleep(poll_interval)

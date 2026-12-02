@@ -27,6 +27,13 @@ from .clipboard import (
     set_clipboard_text,
     wait_for_clipboard_change,
 )
+from .deadline import (
+    GUI_LOCK,
+    LAUNCH_ACTION_TIMEOUT_S,
+    dsleep,
+    extend_deadline,
+    gui_action,
+)
 from .errors import NspireError
 from .input import click_screen, click_window, parse_key_chord, send_key_chord, send_keys
 from .win import (
@@ -46,7 +53,6 @@ from .win import (
 LOGGER = logging.getLogger(__name__)
 
 # Single global lock serializing all GUI actions (one GUI operation at a time).
-GUI_LOCK = threading.Lock()
 
 # Executable path (read-only installation directory — never modify).
 DEFAULT_NSPIRE_EXE = Path(
@@ -196,6 +202,8 @@ class NspireDriver:
             )
 
         LOGGER.info("Launching TI-Nspire CX Student Software: %s", self.exe_path)
+        # Starting the JVM app is slow; give this action room for the launch only.
+        extend_deadline(timeout + POST_LAUNCH_SETTLE_S + 10.0)
         # Only permitted subprocess call in the package (per SPEC).
         # Redirect stdio to DEVNULL so TI-Nspire never inherits the MCP stdio pipes.
         subprocess.Popen(
@@ -212,7 +220,7 @@ class NspireDriver:
                 f"Timed out after {timeout:.0f}s waiting for TI-Nspire main window to appear."
             )
 
-        time.sleep(POST_LAUNCH_SETTLE_S)
+        dsleep(POST_LAUNCH_SETTLE_S)
         fresh = get_window_info(win.hwnd) or win
         self._calculator_page_ready = False
         self._last_main_hwnd = fresh.hwnd
@@ -341,7 +349,7 @@ class NspireDriver:
                 return True
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(poll_interval)
+            dsleep(poll_interval)
 
     def _read_console_unlocked(self, se_win: WindowInfo) -> str:
         """Click inside the Script Editor Console pane and copy all text via Ctrl+A, Ctrl+C."""
@@ -379,7 +387,7 @@ class NspireDriver:
 
     def launch(self) -> dict[str, Any]:
         """Launch TI-Nspire CX Student Software if not already running and return main window info."""
-        with GUI_LOCK:
+        with gui_action("launch", timeout_s=LAUNCH_ACTION_TIMEOUT_S):
             win = self._ensure_running_unlocked()
             return {
                 "running": True,
@@ -389,7 +397,7 @@ class NspireDriver:
 
     def status(self) -> dict[str, Any]:
         """Inspect whether TI-Nspire is running, window titles/rects, and DPI scale (does not launch)."""
-        with GUI_LOCK:
+        with gui_action("status"):
             ensure_dpi_aware()
             main = find_main_window()
             se = find_script_editor_window()
@@ -406,7 +414,7 @@ class NspireDriver:
 
     def screenshot(self, window: WindowTarget = "main") -> bytes:
         """Focus the requested TI-Nspire window and return a window-only PNG screenshot."""
-        with GUI_LOCK:
+        with gui_action("screenshot"):
             target = self._resolve_target_window_unlocked(window)
             fresh = focus_window(target.hwnd, settle_s=0.18)
             return capture_window_png(fresh.rect)
@@ -422,7 +430,7 @@ class NspireDriver:
             raise ValueError("expression must be a non-empty string.")
 
         expr = expression.strip()
-        with GUI_LOCK, preserve_clipboard():
+        with gui_action("calculate"), preserve_clipboard():
             main = self._ensure_running_unlocked()
             pid = main.pid
             self._ensure_calculator_page_unlocked(main)
@@ -432,7 +440,7 @@ class NspireDriver:
             send_key_chord("ctrl+a", after_s=0.08, expected_pid=pid)
             self._paste_text_unlocked(expr, select_all=False, expected_pid=pid)
             send_key_chord("ctrl+enter" if approximate else "enter", after_s=0.05, expected_pid=pid)
-            time.sleep(CALC_EVAL_WAIT_S)
+            dsleep(CALC_EVAL_WAIT_S)
 
             # Entry-line check: if text remains on the entry line, the expression was NOT evaluated
             # (e.g. incomplete or syntax error that kept the cursor on the entry line).
@@ -551,7 +559,7 @@ class NspireDriver:
                     err_payload["warnings"] = warnings
                 return err_payload, None
 
-        with GUI_LOCK, preserve_clipboard():
+        with gui_action("run_lua_script"), preserve_clipboard():
             main = self._ensure_running_unlocked()
             se_win = find_script_editor_window()
 
@@ -561,7 +569,7 @@ class NspireDriver:
                 send_key_chord("ctrl+w", after_s=0.25, expected_pid=se_win.pid)
                 close_deadline = time.monotonic() + 2.0
                 while find_script_editor_window() is not None and time.monotonic() < close_deadline:
-                    time.sleep(0.1)
+                    dsleep(0.1)
                 if find_script_editor_window() is not None:
                     raise NspireError(
                         "Failed to close the existing Script Editor window before opening a new script page.",
@@ -605,7 +613,7 @@ class NspireDriver:
                 send_key_chord("down", after_s=0.06, expected_pid=se_pid)
             send_key_chord("enter", after_s=0.15, expected_pid=se_pid)
 
-            time.sleep(SCRIPT_RUN_WAIT_S)
+            dsleep(SCRIPT_RUN_WAIT_S)
 
             console_after = self._read_console_unlocked(fresh_se)
             console_new = diff_console(console_before, console_after)
@@ -627,7 +635,7 @@ class NspireDriver:
 
     def get_console(self) -> str:
         """Read the full text of the Script Editor Console pane."""
-        with GUI_LOCK, preserve_clipboard():
+        with gui_action("get_console"), preserve_clipboard():
             se_win = self._resolve_target_window_unlocked("script_editor")
             return self._read_console_unlocked(se_win)
 
@@ -639,7 +647,7 @@ class NspireDriver:
         for chord in keys:
             parse_key_chord(chord)
 
-        with GUI_LOCK:
+        with gui_action("send_keys"):
             target = self._resolve_target_window_unlocked(window)
             focus_window(target.hwnd)
             send_keys(keys, expected_pid=target.pid)
@@ -649,7 +657,7 @@ class NspireDriver:
         """Paste Unicode text via the clipboard (Ctrl+V) into the focused control of `window`."""
         if not isinstance(text, str):
             raise ValueError("text must be a string.")
-        with GUI_LOCK, preserve_clipboard():
+        with gui_action("paste_text"), preserve_clipboard():
             target = self._resolve_target_window_unlocked(window)
             focus_window(target.hwnd)
             self._paste_text_unlocked(text, select_all=False, expected_pid=target.pid)
@@ -663,7 +671,7 @@ class NspireDriver:
         relative: bool = True,
     ) -> dict[str, Any]:
         """Click inside `window` at relative fractions [0..1] or pixel offsets from top-left."""
-        with GUI_LOCK:
+        with gui_action("click"):
             target = self._resolve_target_window_unlocked(window)
             fresh = focus_window(target.hwnd)
             sx, sy = click_window(fresh, x, y, relative=relative, expected_pid=fresh.pid)
@@ -683,7 +691,7 @@ class NspireDriver:
         existed_before = target_path.exists()
         prev_mtime_ns = target_path.stat().st_mtime_ns if existed_before else None
 
-        with GUI_LOCK, preserve_clipboard():
+        with gui_action("save_document"), preserve_clipboard():
             main = self._ensure_running_unlocked()
             pid = main.pid
             focus_window(main.hwnd)
@@ -701,7 +709,7 @@ class NspireDriver:
                 if existed_before and target_path.is_file() and target_path.stat().st_mtime_ns != prev_mtime_ns:
                     saved_in_place = True
                     break
-                time.sleep(0.1)
+                dsleep(0.1)
 
             if saved_in_place:
                 fresh_main = get_window_info(main.hwnd) or main
@@ -737,7 +745,7 @@ class NspireDriver:
                     if not existed_before or target_path.stat().st_mtime_ns != prev_mtime_ns:
                         saved = True
                         break
-                time.sleep(0.2)
+                dsleep(0.2)
 
             fresh_main = get_window_info(main.hwnd) or main
             if not saved:
@@ -759,7 +767,7 @@ class NspireDriver:
         # TODO: verify whether TI-Nspire CX Student Software.exe accepts a .tns path as a command-line argument.
         target_path = validate_tns_path(path, must_exist=True)
 
-        with GUI_LOCK, preserve_clipboard():
+        with gui_action("open_document"), preserve_clipboard():
             main = self._ensure_running_unlocked()
             pid = main.pid
             focus_window(main.hwnd)
@@ -784,7 +792,7 @@ class NspireDriver:
                     screenshot_png=self._safe_capture(fresh_main),
                 )
 
-            time.sleep(0.5)
+            dsleep(0.5)
             self._calculator_page_ready = False
             fresh_main = get_window_info(main.hwnd) or main
             return {
@@ -795,7 +803,7 @@ class NspireDriver:
 
     def dismiss_dialog(self) -> dict[str, Any]:
         """Best-effort dismiss a foreground TI-Nspire modal dialog via Enter/Escape."""
-        with GUI_LOCK:
+        with gui_action("dismiss_dialog"):
             ensure_dpi_aware()
             main = find_main_window()
             if main is None:

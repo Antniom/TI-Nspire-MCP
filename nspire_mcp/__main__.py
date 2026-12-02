@@ -3,21 +3,58 @@
 from __future__ import annotations
 
 import logging
+import logging.handlers
+import os
 import sys
+from pathlib import Path
+
+LOG_FORMAT = "%(asctime)s %(levelname)s [%(threadName)s] %(name)s: %(message)s"
 
 
-def _configure_stderr_logging() -> None:
-    """Route all Python logging strictly to stderr so stdout remains clean for MCP stdio."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        stream=sys.stderr,
-        force=True,
-    )
+def default_log_dir() -> Path:
+    override = os.environ.get("NSPIRE_MCP_LOG_DIR", "").strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[1] / "logs"
+
+
+def configure_logging(log_dir: Path | None = None) -> Path | None:
+    """Log to stderr (INFO) and a rotating file (DEBUG). Never to stdout (MCP stdio protocol)."""
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        root.removeHandler(h)
+    root.setLevel(logging.DEBUG)
+
+    stderr_handler = logging.StreamHandler(sys.stderr)
+    stderr_handler.setLevel(logging.INFO)
+    stderr_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root.addHandler(stderr_handler)
+
+    log_path: Path | None = None
+    try:
+        directory = log_dir if log_dir is not None else default_log_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        log_path = directory / "nspire_mcp.log"
+        file_handler = logging.handlers.RotatingFileHandler(
+            log_path, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+        )
+        file_handler.setLevel(logging.DEBUG)
+        file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+        root.addHandler(file_handler)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("File logging disabled: %s", exc)
+        log_path = None
+
+    # Third-party chatter stays out of the debug log.
+    for noisy in ("comtypes", "PIL", "anyio", "httpx", "mcp"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    return log_path
 
 
 def main() -> None:
-    _configure_stderr_logging()
+    log_path = configure_logging()
+    if log_path is not None:
+        logging.getLogger("nspire_mcp").info("Logging to %s", log_path)
     from .server import mcp
 
     mcp.run(transport="stdio")

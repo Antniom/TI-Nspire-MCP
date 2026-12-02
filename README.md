@@ -67,6 +67,8 @@ Because TI-Nspire CX Student Software is a Java Swing desktop application with n
   - The AI agent cannot grant consent through any tool.
 - **Hands off during active actions**: While a GUI action is running (a few seconds), avoid typing, clicking, using the clipboard, or moving/minimising/closing TI-Nspire windows. You can use your PC normally between actions.
 - **Focus guard**: Before sending any keyboard chord, click, or clipboard paste, the driver verifies that the foreground window belongs to the TI-Nspire process. If focus cannot be brought to TI-Nspire or if you switch windows mid-operation, the action aborts immediately without sending input into another application.
+- **Hard time limit**: Every GUI action has a time limit (default **15 s**, set `NSPIRE_MCP_ACTION_TIMEOUT_S` to change; launching the app gets extra time). When it runs out, the action stops before sending any further input, Shift/Ctrl/Alt/Win are released, the clipboard is restored, and the tool returns a "timed out" error. If another action still holds the GUI, a new one waits at most the time limit and then fails with "Another TI-Nspire action is still running".
+- **Log file**: Every run writes a debug log to `logs/nspire_mcp.log` in the repo (rotated at 1 MB, 3 backups; set `NSPIRE_MCP_LOG_DIR` to move it). It records each GUI action's start, end, duration and outcome, every key chord, and focus checks — check it first if something stalls. Code and clipboard contents are not logged.
 - **Pre-granting consent via config**: If you prefer to grant GUI consent upfront in your MCP client configuration (skipping the per-process confirmation dialog), set the environment variable `NSPIRE_MCP_GUI_CONSENT=1`:
 
 ```json

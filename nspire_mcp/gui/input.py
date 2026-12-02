@@ -15,6 +15,8 @@ import time
 
 from .win import WindowInfo, assert_foreground_pid, ensure_dpi_aware
 
+from .deadline import check_deadline, dsleep
+
 LOGGER = logging.getLogger(__name__)
 
 _USER32: ctypes.WinDLL | None = None
@@ -199,7 +201,10 @@ def parse_key_chord(chord: str) -> tuple[list[int], int]:
     return modifiers, main_vk
 
 
-def _send_inputs(inputs: list[INPUT]) -> None:
+def _send_inputs(inputs: list[INPUT], enforce_deadline: bool = True) -> None:
+    if enforce_deadline:
+        check_deadline()
+    LOGGER.debug("SendInput %d event(s)", len(inputs))
     user32 = _get_user32()
     send_input = user32.SendInput
     send_input.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -210,6 +215,14 @@ def _send_inputs(inputs: list[INPUT]) -> None:
     if sent != len(inputs):
         err = ctypes.get_last_error()
         LOGGER.warning("SendInput sent %d/%d events (last_error=%s)", sent, len(inputs), err)
+
+
+_MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5)
+
+
+def release_all_modifiers() -> None:
+    """Send key-up for every modifier (Shift/Ctrl/Alt/Win), ignoring the action deadline."""
+    _send_inputs([_make_key_input(vk, key_up=True) for vk in _MODIFIER_VKS], enforce_deadline=False)
 
 
 def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
@@ -238,6 +251,7 @@ def send_key_chord(
     """Send a single validated keyboard chord via Win32 SendInput."""
     modifiers, main_vk = parse_key_chord(chord)
     assert_foreground_pid(expected_pid)
+    LOGGER.debug("key chord %r", chord)
 
     down_events = [_make_key_input(vk, key_up=False) for vk in modifiers]
     down_events.append(_make_key_input(main_vk, key_up=False))
@@ -247,12 +261,12 @@ def send_key_chord(
     _send_inputs(down_events)
     try:
         if hold_s > 0:
-            time.sleep(hold_s)
+            dsleep(hold_s)
     finally:
-        _send_inputs(up_events)
+        _send_inputs(up_events, enforce_deadline=False)
 
     if after_s > 0:
-        time.sleep(after_s)
+        dsleep(after_s)
 
 
 def send_keys(
@@ -287,7 +301,7 @@ def click_screen(
     ix, iy = int(round(x)), int(round(y))
     if not set_pos(ix, iy):
         raise RuntimeError(f"SetCursorPos({ix}, {iy}) failed (last_error={ctypes.get_last_error()}).")
-    time.sleep(0.02)
+    dsleep(0.02)
 
     down = INPUT(
         type=INPUT_MOUSE,
@@ -299,11 +313,11 @@ def click_screen(
     )
     _send_inputs([down])
     try:
-        time.sleep(0.025)
+        dsleep(0.025)
     finally:
         _send_inputs([up])
     if after_s > 0:
-        time.sleep(after_s)
+        dsleep(after_s)
     return ix, iy
 
 

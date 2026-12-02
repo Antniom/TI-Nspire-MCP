@@ -15,6 +15,8 @@ import time
 import uuid
 from typing import Iterator
 
+from .deadline import dsleep
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -118,7 +120,7 @@ def wait_for_clipboard_change(
                 seq_before = seq_now
             if time.monotonic() >= deadline:
                 return False, None
-            time.sleep(poll_interval)
+            dsleep(poll_interval)
 
     while True:
         current = get_clipboard_text(retries=3, delay=0.02)
@@ -126,7 +128,7 @@ def wait_for_clipboard_change(
             return True, current
         if time.monotonic() >= deadline:
             return False, current
-        time.sleep(poll_interval)
+        dsleep(poll_interval)
 
 
 @contextmanager
