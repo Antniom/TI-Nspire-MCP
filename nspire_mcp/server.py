@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
 
 from mcp.types import CallToolResult, ContentBlock, TextContent
 
+from .consent import ConsentDeniedError, GuiConsentGate, get_consent_gate
 from .docs_index import DocsIndex
 from .gui.nspire import NspireDriver, NspireError, get_driver
 from .lua_tools import check_lua_syntax
@@ -25,6 +26,12 @@ from .lua_tools import check_lua_syntax
 LOGGER = logging.getLogger(__name__)
 
 WindowTarget = Literal["main", "script_editor"]
+
+_GUI_CONSENT_NOTICE = (
+    " Before your first GUI action, warn the user in chat not to touch the keyboard, "
+    "mouse or clipboard while TI-Nspire is being controlled; a Windows confirmation box "
+    "will ask them to agree."
+)
 
 _DOCS_LOCK = threading.Lock()
 _DOCS_INDEX: DocsIndex | None = None
@@ -68,6 +75,7 @@ def create_server(
     *,
     docs_index: DocsIndex | None = None,
     driver: NspireDriver | None = None,
+    consent_gate: GuiConsentGate | None = None,
 ) -> MCPServer:
     """Create and configure the `nspire-mcp` MCP server instance."""
     server = MCPServer(
@@ -75,7 +83,12 @@ def create_server(
         instructions=(
             "Tools for looking up the TI-Nspire Lua Scripting API documentation and driving the "
             "installed TI-Nspire CX Student Software (non-CAS) on Windows. "
-            "GUI tools steal desktop focus while running and execute one at a time."
+            "GUI tools control TI-Nspire using your keyboard, mouse and clipboard, steal desktop focus "
+            "while running, and execute one at a time. "
+            "Before your first GUI action (any nspire_* tool except read-only nspire_status), warn "
+            "the user in chat not to touch the keyboard, mouse or clipboard while TI-Nspire is being "
+            "controlled; a Windows confirmation box will ask them to agree. "
+            "If the user declines, do not retry automatically — ask them in chat first."
         ),
         log_level="WARNING",
     )
@@ -85,6 +98,16 @@ def create_server(
 
     def _drv() -> NspireDriver:
         return driver if driver is not None else get_driver()
+
+    def _consent() -> GuiConsentGate:
+        return consent_gate if consent_gate is not None else get_consent_gate()
+
+    def _require_consent() -> CallToolResult | None:
+        try:
+            _consent().require_consent()
+        except ConsentDeniedError as exc:
+            return _error_result(str(exc))
+        return None
 
     # ==================================================================
     # Documentation tools
@@ -244,10 +267,14 @@ def create_server(
             "Launch TI-Nspire CX Student Software on Windows if it is not already running, waiting "
             "up to 60 seconds for the main window to appear, and return the main window title and rect. "
             "Limitations: Windows-only; non-CAS edition; runs one GUI action at a time and may steal focus."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_launch() -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             return _drv().launch()
         except NspireError as exc:
@@ -261,7 +288,8 @@ def create_server(
         description=(
             "Check whether TI-Nspire CX Student Software is currently running without launching it. "
             "Returns running state, main window and Script Editor window titles/rects (if open), "
-            "any open Swing dialogs, and the Windows HiDPI scale factor."
+            "any open Swing dialogs, and the Windows HiDPI scale factor. "
+            "Read-only: sends no keyboard, mouse, or clipboard input and does not require GUI consent."
         ),
         structured_output=False,
     )
@@ -278,10 +306,14 @@ def create_server(
             "Capture a PNG screenshot of only the specified TI-Nspire window ('main' or 'script_editor'). "
             "Launches TI-Nspire if not running (for 'main') and brings the target window to the foreground. "
             "Limitations: steals desktop focus briefly; serialized one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_screenshot(window: WindowTarget = "main") -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             png_bytes = _drv().screenshot(window=window)
             return Image(data=png_bytes, format="png")
@@ -300,10 +332,14 @@ def create_server(
             "Ctrl+Enter (decimal) instead of Enter (exact). "
             "Limitations: installed software is **non-CAS** (numeric only — symbolic algebra like `factor(x^2-5x+6)` "
             "fails with 'Variable is not defined'); steals desktop focus while running; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_calculate(expression: str, approximate: bool = False) -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             res = _drv().calculate(expression=expression, approximate=approximate)
             if not res.get("ok", True):
@@ -326,6 +362,7 @@ def create_server(
             "Script Editor -> Insert Script with `title`). Runs `lua_check_syntax` first and refuses to "
             "touch the GUI on syntax errors unless `skip_syntax_check=True`. "
             "Limitations: TI-Nspire runs Lua 5.1; steals desktop focus while running; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
@@ -335,6 +372,9 @@ def create_server(
         new_page: bool = False,
         skip_syntax_check: bool = False,
     ) -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             payload, png_bytes = _drv().run_lua_script(
                 code=code,
@@ -358,10 +398,14 @@ def create_server(
             "Read the full accumulated text of the TI-Nspire Script Editor Console pane. "
             "Use this to inspect `print()` output or Lua error messages. Requires the Script Editor "
             "window to be open. Limitations: steals desktop focus briefly; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_get_console() -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             return _drv().get_console()
         except NspireError as exc:
@@ -380,10 +424,14 @@ def create_server(
             "(a-z, 0-9) are allowed — arbitrary text/punctuation is rejected because non-US keyboard layouts "
             "break synthetic typing (use `nspire_paste_text` for text). "
             "Limitations: steals desktop focus; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_send_keys(keys: list[str], window: WindowTarget = "main") -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             return _drv().send_keys(keys=keys, window=window)
         except NspireError as exc:
@@ -399,10 +447,14 @@ def create_server(
             "TI-Nspire window via the Windows clipboard (CF_UNICODETEXT + Ctrl+V), preserving and restoring "
             "the user's previous clipboard text. Always use this instead of `nspire_send_keys` for typing "
             "expressions, code, or punctuation. Limitations: steals desktop focus; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_paste_text(text: str, window: WindowTarget = "main") -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             return _drv().paste_text(text=text, window=window)
         except NspireError as exc:
@@ -419,6 +471,7 @@ def create_server(
             "When `relative=False`, `x` and `y` are pixel offsets from the window top-left in the exact "
             "pixel coordinate space of `nspire_screenshot`. "
             "Limitations: steals desktop focus and moves the mouse cursor; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
@@ -428,6 +481,9 @@ def create_server(
         window: WindowTarget = "main",
         relative: bool = True,
     ) -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             return _drv().click(x=x, y=y, window=window, relative=relative)
         except NspireError as exc:
@@ -444,10 +500,14 @@ def create_server(
             "The parent directory must already exist. Note: if the document already has a filename on disk, "
             "Ctrl+S saves in-place without opening Save As. "
             "Limitations: steals desktop focus; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_save_document(path: str) -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             return _drv().save_document(path=path)
         except NspireError as exc:
@@ -462,10 +522,14 @@ def create_server(
             "Open an existing TI-Nspire `.tns` document by absolute file path via Ctrl+O, pasting "
             "the path into the Swing Open dialog and pressing Enter. "
             "Limitations: steals desktop focus; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_open_document(path: str) -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             return _drv().open_document(path=path)
         except NspireError as exc:
@@ -480,12 +544,18 @@ def create_server(
             "Best-effort dismiss a foreground modal dialog inside TI-Nspire (such as a Calculator "
             "Error popup or Swing prompt) by sending Enter and, if a dialog remains, Escape. "
             "Reports keys sent and whether dialogs remain. Limitations: steals desktop focus briefly."
+            + _GUI_CONSENT_NOTICE
         ),
         structured_output=False,
     )
     def nspire_dismiss_dialog() -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
         try:
             return _drv().dismiss_dialog()
+        except NspireError as exc:
+            return _error_result(str(exc), exc.screenshot_png)
         except Exception as exc:
             LOGGER.exception("nspire_dismiss_dialog failed")
             return _error_result(f"Dismissing dialog failed: {exc}")

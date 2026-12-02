@@ -13,7 +13,7 @@ import logging
 import math
 import time
 
-from .win import WindowInfo, ensure_dpi_aware
+from .win import WindowInfo, assert_foreground_pid, ensure_dpi_aware
 
 LOGGER = logging.getLogger(__name__)
 
@@ -229,9 +229,15 @@ def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
     return INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=ki))
 
 
-def send_key_chord(chord: str, hold_s: float = 0.02, after_s: float = 0.06) -> None:
+def send_key_chord(
+    chord: str,
+    hold_s: float = 0.02,
+    after_s: float = 0.06,
+    expected_pid: int | None = None,
+) -> None:
     """Send a single validated keyboard chord via Win32 SendInput."""
     modifiers, main_vk = parse_key_chord(chord)
+    assert_foreground_pid(expected_pid)
 
     down_events = [_make_key_input(vk, key_up=False) for vk in modifiers]
     down_events.append(_make_key_input(main_vk, key_up=False))
@@ -249,7 +255,11 @@ def send_key_chord(chord: str, hold_s: float = 0.02, after_s: float = 0.06) -> N
         time.sleep(after_s)
 
 
-def send_keys(chords: list[str], delay_s: float = 0.06) -> None:
+def send_keys(
+    chords: list[str],
+    delay_s: float = 0.06,
+    expected_pid: int | None = None,
+) -> None:
     """Validate all chords upfront, then send them sequentially."""
     if not isinstance(chords, list) or not chords:
         raise ValueError("keys must be a non-empty list of key chords.")
@@ -257,12 +267,18 @@ def send_keys(chords: list[str], delay_s: float = 0.06) -> None:
     for chord in chords:
         parse_key_chord(chord)
     for chord in chords:
-        send_key_chord(chord, after_s=delay_s)
+        send_key_chord(chord, after_s=delay_s, expected_pid=expected_pid)
 
 
-def click_screen(x: int, y: int, after_s: float = 0.1) -> tuple[int, int]:
+def click_screen(
+    x: int,
+    y: int,
+    after_s: float = 0.1,
+    expected_pid: int | None = None,
+) -> tuple[int, int]:
     """Move cursor to physical screen pixel `(x, y)` and left-click via SendInput."""
     ensure_dpi_aware()
+    assert_foreground_pid(expected_pid)
     user32 = _get_user32()
     set_pos = user32.SetCursorPos
     set_pos.argtypes = [ctypes.c_int, ctypes.c_int]
@@ -334,7 +350,8 @@ def click_window(
     y: float,
     relative: bool = True,
     after_s: float = 0.1,
+    expected_pid: int | None = None,
 ) -> tuple[int, int]:
     """Click inside `win` using relative fractions `[0..1]` or pixel offsets from top-left."""
     sx, sy = compute_window_click_coords(win, x, y, relative=relative)
-    return click_screen(sx, sy, after_s=after_s)
+    return click_screen(sx, sy, after_s=after_s, expected_pid=expected_pid)

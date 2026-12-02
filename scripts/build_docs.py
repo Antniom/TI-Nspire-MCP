@@ -6,7 +6,8 @@ Usage:
 Downloads the official TI-Nspire Lua Scripting API Reference Guide and
 Writing Lua Scripts Guide (or reads local copies `api.pdf` and `writing.pdf`
 from `--pdf-dir`), strips repeated running headers/footers, splits into
-leaf TOC sections, and writes `docs/generated/sections.json`.
+TOC sections (leaf entries plus non-leaf entries that have intro body text
+before their first child), and writes `docs/generated/sections.json`.
 """
 
 from __future__ import annotations
@@ -183,8 +184,43 @@ def _find_heading_offset(page_text: str, title: str, min_offset: int = 0) -> int
     return None
 
 
+def _norm_heading_core(text: str) -> str:
+    """Normalize a heading string and strip leading chapter/section numbering."""
+    return _normalize_ws(_NUM_PREFIX_RE.sub("", _CHAPTER_PREFIX_RE.sub("", text))).lower()
+
+
+def _has_non_empty_body(text: str, title: str) -> bool:
+    """Return True if `text` has non-empty body text beyond the heading `title` itself."""
+    lines = [_normalize_ws(ln) for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return False
+
+    norm_title = _normalize_ws(title).lower()
+    norm_core = _norm_heading_core(title)
+    heading_forms = {form for form in (norm_title, norm_core) if form}
+
+    joined_all = _normalize_ws(" ".join(lines)).lower()
+    if joined_all in heading_forms or (norm_core and _norm_heading_core(joined_all) == norm_core):
+        return False
+
+    # Strip up to 3 leading lines that together form the section heading
+    # (e.g. "Chapter 1\nBasic Library" or "1.1 Basic Library Functions").
+    drop = 0
+    max_prefix = min(3, len(lines))
+    for k in range(max_prefix, 0, -1):
+        prefix = _normalize_ws(" ".join(lines[:k])).lower()
+        if prefix in heading_forms or (norm_core and _norm_heading_core(prefix) == norm_core):
+            drop = k
+            break
+
+    if drop == 0 and _find_heading_offset(lines[0], title, 0) == 0:
+        drop = 1
+
+    return len(lines) > drop
+
+
 def _split_by_toc(doc_name: str, toc: list[list[Any]], pages: list[str], seen_ids: set[str]) -> list[dict[str, Any]]:
-    """Split extracted pages into one section per leaf TOC entry."""
+    """Split extracted pages into sections for leaf TOC entries and non-leaf entries with intro body text."""
     num_pages = len(pages)
     if num_pages == 0 or not toc:
         return []
@@ -213,8 +249,6 @@ def _split_by_toc(doc_name: str, toc: list[list[Any]], pages: list[str], seen_id
 
     for idx, entry in enumerate(entries):
         is_leaf = (idx == n_entries - 1) or (entries[idx + 1]["level"] <= entry["level"])
-        if not is_leaf:
-            continue
 
         start_page = entry["page"]
         next_entry = entries[idx + 1] if idx + 1 < n_entries else None
@@ -235,12 +269,24 @@ def _split_by_toc(doc_name: str, toc: list[list[Any]], pages: list[str], seen_id
             next_offset = _find_heading_offset(page_text, next_entry["title"], search_from)
 
             if next_offset is not None:
-                start_slice = cur_offset if cur_offset is not None else 0
+                if cur_offset is not None:
+                    start_slice = cur_offset
+                elif is_leaf or prev_entry is None or prev_entry["page"] < start_page:
+                    start_slice = 0
+                else:
+                    # Non-leaf shares start_page with prev_entry and its own heading wasn't found.
+                    continue
                 piece = page_text[start_slice:next_offset].strip()
-                chunks.append(piece if piece else page_text)
-            else:
+                if is_leaf:
+                    chunks.append(piece if piece else page_text)
+                elif piece:
+                    chunks.append(piece)
+            elif is_leaf:
                 # Per SPEC: if next entry's heading isn't found, keep whole page in both.
                 chunks.append(page_text)
+            else:
+                # Non-leaf cannot reliably separate intro text from first child on the same page.
+                continue
             actual_end_page = start_page
         else:
             # Entry starts on `start_page` and ends before `next_page`.
@@ -249,6 +295,8 @@ def _split_by_toc(doc_name: str, toc: list[list[Any]], pages: list[str], seen_id
                 cur_offset = _find_heading_offset(first_page_text, entry["title"], 0)
                 if cur_offset is not None:
                     first_page_text = first_page_text[cur_offset:].strip()
+                elif not is_leaf and prev_entry["page"] == start_page:
+                    first_page_text = ""
             if first_page_text:
                 chunks.append(first_page_text)
 
@@ -270,6 +318,9 @@ def _split_by_toc(doc_name: str, toc: list[list[Any]], pages: list[str], seen_id
                         actual_end_page = next_page
 
         text = "\n\n".join(c for c in chunks if c).strip()
+        if not is_leaf and not _has_non_empty_body(text, entry["title"]):
+            continue
+
         sec_id = make_section_slug(doc_name, entry["path"], seen_ids)
         sections.append(
             {

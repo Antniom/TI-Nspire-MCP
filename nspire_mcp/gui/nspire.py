@@ -27,9 +27,11 @@ from .clipboard import (
     set_clipboard_text,
     wait_for_clipboard_change,
 )
+from .errors import NspireError
 from .input import click_screen, click_window, parse_key_chord, send_key_chord, send_keys
 from .win import (
     WindowInfo,
+    assert_foreground_pid,
     ensure_dpi_aware,
     find_main_window,
     find_nspire_dialogs,
@@ -80,14 +82,6 @@ _LUA_ERROR_LINE_RE = re.compile(
     r"attempt to |expected near|bad argument #|^error\s*:)",
     re.IGNORECASE,
 )
-
-
-class NspireError(RuntimeError):
-    """GUI driver error carrying an optional diagnostic PNG screenshot."""
-
-    def __init__(self, message: str, screenshot_png: bytes | None = None) -> None:
-        super().__init__(message)
-        self.screenshot_png = screenshot_png
 
 
 def validate_tns_path(path: str, *, must_exist: bool = False) -> Path:
@@ -238,21 +232,28 @@ class NspireDriver:
             return se
         raise ValueError(f"Unknown window target {window!r}; expected 'main' or 'script_editor'.")
 
-    def _paste_text_unlocked(self, text: str, select_all: bool = False) -> None:
+    def _paste_text_unlocked(
+        self,
+        text: str,
+        select_all: bool = False,
+        expected_pid: int | None = None,
+    ) -> None:
+        assert_foreground_pid(expected_pid)
         set_clipboard_text(text)
         if select_all:
-            send_key_chord("ctrl+a", after_s=0.08)
-        send_key_chord("ctrl+v", after_s=0.14)
+            send_key_chord("ctrl+a", after_s=0.08, expected_pid=expected_pid)
+        send_key_chord("ctrl+v", after_s=0.14, expected_pid=expected_pid)
 
     def _ensure_calculator_page_unlocked(self, main: WindowInfo) -> None:
         if self._calculator_page_ready:
             return
         focus_window(main.hwnd)
+        pid = main.pid
         # Dismiss any already-open page chooser on a fresh document before pressing Ctrl+I.
-        send_key_chord("escape", after_s=0.20)
+        send_key_chord("escape", after_s=0.20, expected_pid=pid)
         # Ctrl+I opens the "add page" app chooser; pressing `1` inserts a Calculator page.
-        send_key_chord("ctrl+i", after_s=0.45)
-        send_key_chord("1", after_s=0.65)
+        send_key_chord("ctrl+i", after_s=0.45, expected_pid=pid)
+        send_key_chord("1", after_s=0.65, expected_pid=pid)
         self._calculator_page_ready = True
 
     def _open_script_editor_unlocked(self, main: WindowInfo, title: str) -> WindowInfo:
@@ -261,19 +262,21 @@ class NspireDriver:
         Tries keyboard navigation first (Alt -> i -> Down x12 -> Right -> Enter), then falls
         back to DPI-scaled client-area menu clicks, verifying by window enumeration after each.
         """
+        pid = main.pid
+
         # Attempt 1: Keyboard navigation
         LOGGER.info("Opening Script Editor via keyboard menu navigation")
         focus_window(main.hwnd)
-        send_key_chord("alt", after_s=0.25)
-        send_key_chord("i", after_s=0.35)
+        send_key_chord("alt", after_s=0.25, expected_pid=pid)
+        send_key_chord("i", after_s=0.35, expected_pid=pid)
         for _ in range(SCRIPT_EDITOR_MENU_ROW - 1):
-            send_key_chord("down", after_s=0.05)
-        send_key_chord("right", after_s=0.25)
-        send_key_chord("enter", after_s=0.65)
+            send_key_chord("down", after_s=0.05, expected_pid=pid)
+        send_key_chord("right", after_s=0.25, expected_pid=pid)
+        send_key_chord("enter", after_s=0.65, expected_pid=pid)
 
         # Complete the modal "Script Title" dialog (text field is focused by default).
-        self._paste_text_unlocked(title, select_all=True)
-        send_key_chord("enter", after_s=0.3)
+        self._paste_text_unlocked(title, select_all=True, expected_pid=pid)
+        send_key_chord("enter", after_s=0.3, expected_pid=pid)
 
         se = wait_for_window(find_script_editor_window, timeout=4.0, poll_interval=0.2)
         if se is not None:
@@ -282,8 +285,8 @@ class NspireDriver:
         # Clean up any open menu / stray dialog before fallback click attempt.
         LOGGER.info("Keyboard Script Editor navigation did not open window; trying click fallback")
         focus_window(main.hwnd)
-        send_key_chord("escape", after_s=0.15)
-        send_key_chord("escape", after_s=0.25)
+        send_key_chord("escape", after_s=0.15, expected_pid=pid)
+        send_key_chord("escape", after_s=0.25, expected_pid=pid)
 
         # Attempt 2: DPI-scaled client-area click fallback
         fresh_main = focus_window(main.hwnd)
@@ -297,13 +300,13 @@ class NspireDriver:
         )
         submenu_x = c_left + int(round((INSERT_MENU_X_PX + SUBMENU_X_OFFSET_PX) * scale))
 
-        click_screen(insert_x, menubar_y, after_s=0.35)
-        click_screen(insert_x, script_editor_y, after_s=0.35)
-        click_screen(submenu_x, script_editor_y, after_s=0.65)
+        click_screen(insert_x, menubar_y, after_s=0.35, expected_pid=pid)
+        click_screen(insert_x, script_editor_y, after_s=0.35, expected_pid=pid)
+        click_screen(submenu_x, script_editor_y, after_s=0.65, expected_pid=pid)
 
         # Complete the modal "Script Title" dialog.
-        self._paste_text_unlocked(title, select_all=True)
-        send_key_chord("enter", after_s=0.3)
+        self._paste_text_unlocked(title, select_all=True, expected_pid=pid)
+        send_key_chord("enter", after_s=0.3, expected_pid=pid)
 
         se = wait_for_window(find_script_editor_window, timeout=5.0, poll_interval=0.2)
         if se is not None:
@@ -343,13 +346,22 @@ class NspireDriver:
     def _read_console_unlocked(self, se_win: WindowInfo) -> str:
         """Click inside the Script Editor Console pane and copy all text via Ctrl+A, Ctrl+C."""
         fresh_se = focus_window(se_win.hwnd)
-        click_window(fresh_se, CONSOLE_CLICK_REL[0], CONSOLE_CLICK_REL[1], relative=True, after_s=0.15)
+        pid = fresh_se.pid
+        click_window(
+            fresh_se,
+            CONSOLE_CLICK_REL[0],
+            CONSOLE_CLICK_REL[1],
+            relative=True,
+            after_s=0.15,
+            expected_pid=pid,
+        )
 
         sentinel = make_sentinel()
+        assert_foreground_pid(pid)
         set_clipboard_text(sentinel)
         seq_before = get_clipboard_sequence_number()
-        send_key_chord("ctrl+a", after_s=0.10)
-        send_key_chord("ctrl+c", after_s=0.05)
+        send_key_chord("ctrl+a", after_s=0.10, expected_pid=pid)
+        send_key_chord("ctrl+c", after_s=0.05, expected_pid=pid)
 
         changed, text = wait_for_clipboard_change(
             sentinel,
@@ -412,22 +424,24 @@ class NspireDriver:
         expr = expression.strip()
         with GUI_LOCK, preserve_clipboard():
             main = self._ensure_running_unlocked()
+            pid = main.pid
             self._ensure_calculator_page_unlocked(main)
             focus_window(main.hwnd)
 
             # Select entry line, paste expression, and evaluate.
-            send_key_chord("ctrl+a", after_s=0.08)
-            self._paste_text_unlocked(expr, select_all=False)
-            send_key_chord("ctrl+enter" if approximate else "enter", after_s=0.05)
+            send_key_chord("ctrl+a", after_s=0.08, expected_pid=pid)
+            self._paste_text_unlocked(expr, select_all=False, expected_pid=pid)
+            send_key_chord("ctrl+enter" if approximate else "enter", after_s=0.05, expected_pid=pid)
             time.sleep(CALC_EVAL_WAIT_S)
 
             # Entry-line check: if text remains on the entry line, the expression was NOT evaluated
             # (e.g. incomplete or syntax error that kept the cursor on the entry line).
             entry_sentinel = make_sentinel()
+            assert_foreground_pid(pid)
             set_clipboard_text(entry_sentinel)
             entry_seq = get_clipboard_sequence_number()
-            send_key_chord("ctrl+a", after_s=0.08)
-            send_key_chord("ctrl+c", after_s=0.05)
+            send_key_chord("ctrl+a", after_s=0.08, expected_pid=pid)
+            send_key_chord("ctrl+c", after_s=0.05, expected_pid=pid)
             entry_changed, entry_copied = wait_for_clipboard_change(
                 entry_sentinel,
                 timeout=CLIPBOARD_POLL_TIMEOUT_S,
@@ -435,8 +449,8 @@ class NspireDriver:
             )
             if entry_changed and entry_copied is not None and entry_copied.strip():
                 # Clear the unevaluated entry line so subsequent calculations start cleanly.
-                send_key_chord("ctrl+a", after_s=0.08)
-                send_key_chord("backspace", after_s=0.08)
+                send_key_chord("ctrl+a", after_s=0.08, expected_pid=pid)
+                send_key_chord("backspace", after_s=0.08, expected_pid=pid)
                 return {
                     "ok": False,
                     "expression": expr,
@@ -446,10 +460,11 @@ class NspireDriver:
 
             # Read last result from history via Up -> Ctrl+C using sequence-number change detection.
             sentinel = make_sentinel()
+            assert_foreground_pid(pid)
             set_clipboard_text(sentinel)
             seq_before = get_clipboard_sequence_number()
-            send_key_chord("up", after_s=0.15)
-            send_key_chord("ctrl+c", after_s=0.05)
+            send_key_chord("up", after_s=0.15, expected_pid=pid)
+            send_key_chord("ctrl+c", after_s=0.05, expected_pid=pid)
             changed, copied = wait_for_clipboard_change(
                 sentinel,
                 timeout=CLIPBOARD_POLL_TIMEOUT_S,
@@ -461,13 +476,14 @@ class NspireDriver:
                 # Errors in Calculator pop up a modal Error dialog inside the Swing canvas;
                 # pressing Enter dismisses it, leaving "Error: <message>" in the history.
                 LOGGER.info("Calculator copy unchanged; dismissing modal Error dialog")
-                send_key_chord("enter", after_s=0.45)
+                send_key_chord("enter", after_s=0.45, expected_pid=pid)
 
                 sentinel2 = make_sentinel()
+                assert_foreground_pid(pid)
                 set_clipboard_text(sentinel2)
                 seq_before2 = get_clipboard_sequence_number()
-                send_key_chord("up", after_s=0.15)
-                send_key_chord("ctrl+c", after_s=0.05)
+                send_key_chord("up", after_s=0.15, expected_pid=pid)
+                send_key_chord("ctrl+c", after_s=0.05, expected_pid=pid)
                 changed2, copied2 = wait_for_clipboard_change(
                     sentinel2,
                     timeout=CLIPBOARD_POLL_TIMEOUT_S,
@@ -478,8 +494,8 @@ class NspireDriver:
                     changed = True
 
             # Return cursor to the entry line so the next evaluation starts cleanly.
-            send_key_chord("down", after_s=0.08)
-            send_key_chord("end", after_s=0.08)
+            send_key_chord("down", after_s=0.08, expected_pid=pid)
+            send_key_chord("end", after_s=0.08, expected_pid=pid)
 
             if not changed or copied is None:
                 raise NspireError(
@@ -542,7 +558,7 @@ class NspireDriver:
             if new_page and se_win is not None:
                 # Close existing Script Editor so Insert Script cleanly opens a new script page.
                 focus_window(se_win.hwnd)
-                send_key_chord("ctrl+w", after_s=0.25)
+                send_key_chord("ctrl+w", after_s=0.25, expected_pid=se_win.pid)
                 close_deadline = time.monotonic() + 2.0
                 while find_script_editor_window() is not None and time.monotonic() < close_deadline:
                     time.sleep(0.1)
@@ -566,20 +582,28 @@ class NspireDriver:
 
             # Focus the code editor pane, replace all code, and execute via Ctrl+S ("Set Script").
             fresh_se = focus_window(se_win.hwnd)
-            click_window(fresh_se, EDITOR_CLICK_REL[0], EDITOR_CLICK_REL[1], relative=True, after_s=0.15)
+            se_pid = fresh_se.pid
+            click_window(
+                fresh_se,
+                EDITOR_CLICK_REL[0],
+                EDITOR_CLICK_REL[1],
+                relative=True,
+                after_s=0.15,
+                expected_pid=se_pid,
+            )
             if code:
-                self._paste_text_unlocked(code, select_all=True)
+                self._paste_text_unlocked(code, select_all=True, expected_pid=se_pid)
             else:
-                send_key_chord("ctrl+a", after_s=0.08)
-                send_key_chord("backspace", after_s=0.08)
-            send_key_chord("ctrl+s", after_s=0.15)
+                send_key_chord("ctrl+a", after_s=0.08, expected_pid=se_pid)
+                send_key_chord("backspace", after_s=0.08, expected_pid=se_pid)
+            send_key_chord("ctrl+s", after_s=0.15, expected_pid=se_pid)
 
             # Switch the main document to this script's page via Script Editor File -> Focus Script:
             # Alt+F opens File menu with 'Close' highlighted; Down x3 -> Enter selects 'Focus Script'.
-            send_key_chord("alt+f", after_s=0.25)
+            send_key_chord("alt+f", after_s=0.25, expected_pid=se_pid)
             for _ in range(3):
-                send_key_chord("down", after_s=0.06)
-            send_key_chord("enter", after_s=0.15)
+                send_key_chord("down", after_s=0.06, expected_pid=se_pid)
+            send_key_chord("enter", after_s=0.15, expected_pid=se_pid)
 
             time.sleep(SCRIPT_RUN_WAIT_S)
 
@@ -618,7 +642,7 @@ class NspireDriver:
         with GUI_LOCK:
             target = self._resolve_target_window_unlocked(window)
             focus_window(target.hwnd)
-            send_keys(keys)
+            send_keys(keys, expected_pid=target.pid)
             return {"sent": keys, "window": window, "title": target.title}
 
     def paste_text(self, text: str, window: WindowTarget = "main") -> dict[str, Any]:
@@ -628,7 +652,7 @@ class NspireDriver:
         with GUI_LOCK, preserve_clipboard():
             target = self._resolve_target_window_unlocked(window)
             focus_window(target.hwnd)
-            self._paste_text_unlocked(text, select_all=False)
+            self._paste_text_unlocked(text, select_all=False, expected_pid=target.pid)
             return {"pasted_chars": len(text), "window": window, "title": target.title}
 
     def click(
@@ -642,7 +666,7 @@ class NspireDriver:
         with GUI_LOCK:
             target = self._resolve_target_window_unlocked(window)
             fresh = focus_window(target.hwnd)
-            sx, sy = click_window(fresh, x, y, relative=relative)
+            sx, sy = click_window(fresh, x, y, relative=relative, expected_pid=fresh.pid)
             return {
                 "clicked_screen": {"x": sx, "y": sy},
                 "window": window,
@@ -661,9 +685,10 @@ class NspireDriver:
 
         with GUI_LOCK, preserve_clipboard():
             main = self._ensure_running_unlocked()
+            pid = main.pid
             focus_window(main.hwnd)
 
-            send_key_chord("ctrl+s", after_s=0.20)
+            send_key_chord("ctrl+s", after_s=0.20, expected_pid=pid)
 
             # Wait briefly for a Save As dialog, or for an in-place save to update target_path.
             dialog_opened = False
@@ -697,12 +722,12 @@ class NspireDriver:
                 )
 
             # Paste target path into the Swing Save As file chooser filename field and press Enter.
-            self._paste_text_unlocked(str(target_path), select_all=True)
-            send_key_chord("enter", after_s=0.65)
+            self._paste_text_unlocked(str(target_path), select_all=True, expected_pid=pid)
+            send_key_chord("enter", after_s=0.65, expected_pid=pid)
 
             # Handle "replace existing file?" confirmation dialog only if a dialog is actually open.
             if self._has_open_dialog_unlocked(main):
-                send_key_chord("enter", after_s=0.65)
+                send_key_chord("enter", after_s=0.65, expected_pid=pid)
 
             # Wait briefly for file to appear or update on disk.
             deadline = time.monotonic() + 3.0
@@ -736,9 +761,10 @@ class NspireDriver:
 
         with GUI_LOCK, preserve_clipboard():
             main = self._ensure_running_unlocked()
+            pid = main.pid
             focus_window(main.hwnd)
 
-            send_key_chord("ctrl+o", after_s=0.20)
+            send_key_chord("ctrl+o", after_s=0.20, expected_pid=pid)
             if not self._wait_for_dialog_state_unlocked(main, want_open=True, timeout=2.0):
                 fresh_main = get_window_info(main.hwnd) or main
                 raise NspireError(
@@ -747,8 +773,8 @@ class NspireDriver:
                     screenshot_png=self._safe_capture(fresh_main),
                 )
 
-            self._paste_text_unlocked(str(target_path), select_all=True)
-            send_key_chord("enter", after_s=0.50)
+            self._paste_text_unlocked(str(target_path), select_all=True, expected_pid=pid)
+            send_key_chord("enter", after_s=0.50, expected_pid=pid)
 
             if not self._wait_for_dialog_state_unlocked(main, want_open=False, timeout=2.5):
                 fresh_main = get_window_info(main.hwnd) or main
@@ -775,24 +801,25 @@ class NspireDriver:
             if main is None:
                 return {"dismissed": False, "detail": "TI-Nspire is not running."}
 
-            dialogs_before = find_nspire_dialogs(main.pid)
+            pid = main.pid
+            dialogs_before = find_nspire_dialogs(pid)
             fg = get_foreground_window_info()
 
             if dialogs_before:
                 focus_window(dialogs_before[0].hwnd, settle_s=0.1)
-            elif fg is None or fg.pid != main.pid:
+            elif fg is None or fg.pid != pid:
                 focus_window(main.hwnd, settle_s=0.1)
 
             sent: list[str] = ["enter"]
-            send_key_chord("enter", after_s=0.35)
+            send_key_chord("enter", after_s=0.35, expected_pid=pid)
 
-            dialogs_mid = find_nspire_dialogs(main.pid)
+            dialogs_mid = find_nspire_dialogs(pid)
             if dialogs_mid:
                 focus_window(dialogs_mid[0].hwnd, settle_s=0.08)
-                send_key_chord("escape", after_s=0.35)
+                send_key_chord("escape", after_s=0.35, expected_pid=pid)
                 sent.append("escape")
 
-            dialogs_after = find_nspire_dialogs(main.pid)
+            dialogs_after = find_nspire_dialogs(pid)
             return {
                 "dismissed": len(dialogs_after) < len(dialogs_before) or len(dialogs_before) == 0,
                 "keys_sent": sent,

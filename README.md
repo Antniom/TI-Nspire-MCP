@@ -56,6 +56,34 @@ claude mcp add nspire -- C:\Users\anton\Desktop\NSpire\.venv\Scripts\python.exe 
 }
 ```
 
+## Safety: GUI control
+
+Because TI-Nspire CX Student Software is a Java Swing desktop application with no UI Automation tree inside its canvas, GUI automation tools (`nspire_*` except read-only `nspire_status`) drive it using real Windows keyboard chords, mouse clicks, window focus, and the clipboard (which is saved and restored around operations).
+
+- **Native confirmation gate**: On the first GUI tool call in a server process, `nspire-mcp` shows a native Windows confirmation dialog (`TI-Nspire MCP - permission required`) defaulting to **No**.
+  - Clicking **Yes** grants GUI control for the lifetime of that MCP server process.
+  - Clicking **No** (or closing the dialog) declines the call, returns an error instructing the agent not to retry automatically, and suppresses additional prompts for **60 seconds** so a looping agent cannot spam dialogs.
+  - Read-only `nspire_status` and the documentation / Lua syntax tools do not trigger the dialog.
+  - The AI agent cannot grant consent through any tool.
+- **Hands off during active actions**: While a GUI action is running (a few seconds), avoid typing, clicking, using the clipboard, or moving/minimising/closing TI-Nspire windows. You can use your PC normally between actions.
+- **Focus guard**: Before sending any keyboard chord, click, or clipboard paste, the driver verifies that the foreground window belongs to the TI-Nspire process. If focus cannot be brought to TI-Nspire or if you switch windows mid-operation, the action aborts immediately without sending input into another application.
+- **Pre-granting consent via config**: If you prefer to grant GUI consent upfront in your MCP client configuration (skipping the per-process confirmation dialog), set the environment variable `NSPIRE_MCP_GUI_CONSENT=1`:
+
+```json
+{
+  "mcpServers": {
+    "nspire": {
+      "command": "C:\\Users\\anton\\Desktop\\NSpire\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "nspire_mcp"],
+      "cwd": "C:\\Users\\anton\\Desktop\\NSpire",
+      "env": {
+        "NSPIRE_MCP_GUI_CONSENT": "1"
+      }
+    }
+  }
+}
+```
+
 ## Tools, Resources & Prompt
 
 ### Documentation Tools
@@ -93,7 +121,7 @@ claude mcp add nspire -- C:\Users\anton\Desktop\NSpire\.venv\Scripts\python.exe 
 
 ## Running Tests
 
-Non-GUI unit tests (docs index, Lua syntax/5.1 warnings, MCP server tool/resource/prompt registration, input/console helpers):
+Non-GUI unit tests (docs index & builder, Lua syntax/5.1 warnings, GUI consent gate, focus PID guard, MCP server tool/resource/prompt registration, input/console helpers):
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q

@@ -210,3 +210,115 @@ def test_build_docs_slug_preserves_2d_editor_library() -> None:
     )
     assert _strip_section_number("2D Editor Library") == "2D Editor Library"
     assert _strip_section_number("3.16 setExpression") == "setExpression"
+
+
+def _load_build_docs_module():
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "build_docs.py"
+    spec = importlib.util.spec_from_file_location("build_docs_under_test_split", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_build_docs_emits_non_leaf_sections_with_intro_body_and_keeps_leaf_behaviour() -> None:
+    mod = _load_build_docs_module()
+
+    pages = [
+        # Page 1: empty level-1 heading, then level-2 non-leaf with intro table, then level-3 leaf.
+        (
+            "Chapter 1 Standard Libraries\n"
+            "1.1 Basic Library Functions\n"
+            "Function | Description\n"
+            "assert | Raises an error if condition is false\n"
+            "\n"
+            "1.1.1 assert\n"
+            "Syntax: assert(v [, message])\n"
+            "Checks that v is truthy."
+        ),
+        # Page 2: level-1 non-leaf with chapter intro table spilling onto page 3.
+        (
+            "Chapter 2 Script Editor\n"
+            "Overview of the TI-Nspire Script Editor.\n"
+            "Pane | Purpose\n"
+            "Editor | Write Lua source code"
+        ),
+        # Page 3: spill of Chapter 2 intro, then level-2 non-leaf "Using the Toolbar" with body,
+        # then level-3 leaf "Save Button".
+        (
+            "Console | View print() output and runtime errors\n"
+            "\n"
+            "Using the Toolbar\n"
+            "The toolbar provides one-click access to common Script Editor commands.\n"
+            "\n"
+            "Save Button\n"
+            "Runs Set Script (Ctrl+S) and updates the Lua page."
+        ),
+        # Page 4: non-leaf with multi-line heading and NO body text -> must NOT be emitted.
+        (
+            "Chapter 3\n"
+            "Graphics Library\n"
+            "3.1 gc:drawString\n"
+            "Draws text on the graphics context."
+        ),
+        # Page 5: two leaf entries on the same page where the second heading is not found
+        # -> leaf fallback keeps whole page in both.
+        (
+            "4.1 alpha\n"
+            "Alpha body text and beta details combined on one page."
+        ),
+    ]
+
+    toc = [
+        [1, "Chapter 1 Standard Libraries", 1],
+        [2, "1.1 Basic Library Functions", 1],
+        [3, "1.1.1 assert", 1],
+        [1, "Chapter 2 Script Editor", 2],
+        [2, "Using the Toolbar", 3],
+        [3, "Save Button", 3],
+        [1, "Chapter 3 Graphics Library", 4],
+        [2, "3.1 gc:drawString", 4],
+        [2, "4.1 alpha", 5],
+        [2, "4.2 missingHeading", 5],
+    ]
+
+    sections = mod._split_by_toc("api", toc, pages, set())
+    by_id = {sec["id"]: sec for sec in sections}
+
+    # Empty non-leaf containers must NOT be emitted.
+    assert "api/standard-libraries" not in by_id
+    assert "api/graphics-library" not in by_id
+
+    # Non-leaf with intro table on the same page as its first child IS emitted without child text.
+    basic = by_id["api/standard-libraries/basic-library-functions"]
+    assert basic["title"] == "1.1 Basic Library Functions"
+    assert basic["page_start"] == 1
+    assert basic["page_end"] == 1
+    assert "Function | Description" in basic["text"]
+    assert "1.1.1 assert" not in basic["text"]
+
+    # First child leaf keeps only its own text.
+    leaf_assert = by_id["api/standard-libraries/basic-library-functions/assert"]
+    assert "Syntax: assert(v [, message])" in leaf_assert["text"]
+    assert "Function | Description" not in leaf_assert["text"]
+
+    # Non-leaf spanning pages (including spill text before first child on page 3) IS emitted.
+    ch2 = by_id["api/script-editor"]
+    assert ch2["page_start"] == 2
+    assert ch2["page_end"] == 3
+    assert "Overview of the TI-Nspire Script Editor." in ch2["text"]
+    assert "Console | View print() output" in ch2["text"]
+    assert "Using the Toolbar" not in ch2["text"]
+
+    # Nested non-leaf "Using the Toolbar" with body text IS emitted before its leaf child.
+    toolbar = by_id["api/script-editor/using-the-toolbar"]
+    assert "one-click access" in toolbar["text"]
+    assert "Save Button" not in toolbar["text"]
+    assert "Runs Set Script" in by_id["api/script-editor/using-the-toolbar/save-button"]["text"]
+
+    # Child of empty multi-line heading chapter IS emitted normally.
+    assert "Draws text on the graphics context." in by_id["api/graphics-library/gc-drawstring"]["text"]
+
+    # Leaf behaviour preserved when second leaf heading is missing on a shared page.
+    assert "Alpha body text" in by_id["api/graphics-library/alpha"]["text"]
+    assert "Alpha body text" in by_id["api/graphics-library/missingheading"]["text"]

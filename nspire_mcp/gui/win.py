@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from .errors import FOCUS_LOST_ERROR, NspireError
+
 LOGGER = logging.getLogger(__name__)
 
 MAIN_WINDOW_CLASS = "SunAwtFrame"
@@ -254,6 +256,32 @@ def find_nspire_dialogs(pid: int | None = None) -> list[WindowInfo]:
     return dialogs
 
 
+def get_foreground_pid() -> int | None:
+    """Return the process ID of the current foreground window, or None if unavailable."""
+    ensure_dpi_aware()
+    import win32gui
+    import win32process
+
+    fg_hwnd = win32gui.GetForegroundWindow()
+    if not fg_hwnd:
+        return None
+    try:
+        _, pid = win32process.GetWindowThreadProcessId(fg_hwnd)
+        return int(pid) if pid else None
+    except Exception as exc:
+        LOGGER.debug("GetWindowThreadProcessId(fg_hwnd=%s) failed: %s", fg_hwnd, exc)
+        return None
+
+
+def assert_foreground_pid(expected_pid: int | None) -> None:
+    """Abort with `NspireError` if `expected_pid` is given and focus left that process."""
+    if expected_pid is None:
+        return
+    fg_pid = get_foreground_pid()
+    if fg_pid != expected_pid:
+        raise NspireError(FOCUS_LOST_ERROR)
+
+
 def get_foreground_window_info() -> WindowInfo | None:
     """Return `WindowInfo` for the current foreground window."""
     ensure_dpi_aware()
@@ -264,7 +292,7 @@ def get_foreground_window_info() -> WindowInfo | None:
 
 
 def focus_window(hwnd: int, settle_s: float = 0.12) -> WindowInfo:
-    """Restore (if minimized) and bring `hwnd` to the foreground, returning fresh `WindowInfo`."""
+    """Restore (if minimized), bring `hwnd` to the foreground, verify foreground PID, and return fresh `WindowInfo`."""
     ensure_dpi_aware()
     import win32api
     import win32con
@@ -274,55 +302,82 @@ def focus_window(hwnd: int, settle_s: float = 0.12) -> WindowInfo:
     if not win32gui.IsWindow(hwnd):
         raise RuntimeError(f"Window handle {hwnd} is no longer valid.")
 
-    if win32gui.IsIconic(hwnd):
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        time.sleep(0.15)
+    _, target_pid = win32process.GetWindowThreadProcessId(hwnd)
 
-    fg_hwnd = win32gui.GetForegroundWindow()
-    if fg_hwnd != hwnd:
-        cur_tid = win32api.GetCurrentThreadId()
-        fg_tid = win32process.GetWindowThreadProcessId(fg_hwnd)[0] if fg_hwnd else 0
-        target_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
+    def _attempt_focus_once() -> None:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            time.sleep(0.15)
 
-        attached_fg = False
-        attached_target = False
-        try:
-            if fg_tid and fg_tid != cur_tid:
-                try:
-                    win32process.AttachThreadInput(cur_tid, fg_tid, True)
-                    attached_fg = True
-                except Exception as exc:
-                    LOGGER.debug("AttachThreadInput(fg_tid=%s) failed: %s", fg_tid, exc)
-            if target_tid and target_tid != cur_tid and target_tid != fg_tid:
-                try:
-                    win32process.AttachThreadInput(cur_tid, target_tid, True)
-                    attached_target = True
-                except Exception as exc:
-                    LOGGER.debug("AttachThreadInput(target_tid=%s) failed: %s", target_tid, exc)
+        fg_hwnd = win32gui.GetForegroundWindow()
+        if fg_hwnd != hwnd:
+            cur_tid = win32api.GetCurrentThreadId()
+            fg_tid = win32process.GetWindowThreadProcessId(fg_hwnd)[0] if fg_hwnd else 0
+            target_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
 
-            win32gui.BringWindowToTop(hwnd)
-            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+            attached_fg = False
+            attached_target = False
             try:
-                win32gui.SetForegroundWindow(hwnd)
-            except Exception as exc:
-                LOGGER.debug("Initial SetForegroundWindow failed: %s; retrying after Alt nudge", exc)
-                # Sending a harmless Alt keyup lets Windows grant foreground focus in edge cases.
-                ctypes.windll.user32.keybd_event(0x12, 0, 0x0002, 0)  # VK_MENU KEYUP
-                win32gui.SetForegroundWindow(hwnd)
-        finally:
-            if attached_target:
-                try:
-                    win32process.AttachThreadInput(cur_tid, target_tid, False)
-                except Exception:
-                    pass
-            if attached_fg:
-                try:
-                    win32process.AttachThreadInput(cur_tid, fg_tid, False)
-                except Exception:
-                    pass
+                if fg_tid and fg_tid != cur_tid:
+                    try:
+                        win32process.AttachThreadInput(cur_tid, fg_tid, True)
+                        attached_fg = True
+                    except Exception as exc:
+                        LOGGER.debug("AttachThreadInput(fg_tid=%s) failed: %s", fg_tid, exc)
+                if target_tid and target_tid != cur_tid and target_tid != fg_tid:
+                    try:
+                        win32process.AttachThreadInput(cur_tid, target_tid, True)
+                        attached_target = True
+                    except Exception as exc:
+                        LOGGER.debug("AttachThreadInput(target_tid=%s) failed: %s", target_tid, exc)
 
-    if settle_s > 0:
-        time.sleep(settle_s)
+                win32gui.BringWindowToTop(hwnd)
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+                try:
+                    win32gui.SetForegroundWindow(hwnd)
+                except Exception as exc:
+                    LOGGER.debug("SetForegroundWindow(%s) failed: %s", hwnd, exc)
+            finally:
+                if attached_target:
+                    try:
+                        win32process.AttachThreadInput(cur_tid, target_tid, False)
+                    except Exception:
+                        pass
+                if attached_fg:
+                    try:
+                        win32process.AttachThreadInput(cur_tid, fg_tid, False)
+                    except Exception:
+                        pass
+
+        if settle_s > 0:
+            time.sleep(settle_s)
+
+    def _foreground_matches_target_pid() -> bool:
+        fg_now = win32gui.GetForegroundWindow()
+        if not fg_now:
+            return False
+        try:
+            _, fg_pid = win32process.GetWindowThreadProcessId(fg_now)
+        except Exception:
+            return False
+        return int(fg_pid) == int(target_pid)
+
+    focused = False
+    for attempt in range(2):
+        _attempt_focus_once()
+        if _foreground_matches_target_pid():
+            focused = True
+            break
+        if attempt == 0:
+            LOGGER.debug(
+                "Foreground window did not belong to pid %s after initial focus attempt; retrying once",
+                target_pid,
+            )
+
+    if not focused:
+        raise RuntimeError(
+            "Could not bring TI-Nspire to the foreground (another window has focus). No input was sent."
+        )
 
     info = get_window_info(hwnd)
     if info is None:
