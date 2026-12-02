@@ -38,6 +38,9 @@ the menu names may differ slightly).
 The GUI tools work by clicking and typing into TI-Nspire. Before the first one runs, a Windows
 dialog asks for your consent; while Claude works, don't touch the mouse or keyboard. Every action
 has a hard time limit and stops if TI-Nspire loses focus. Logs: `%LOCALAPPDATA%\nspire-mcp\logs`.
+When the Claude desktop app starts the server, Windows redirects that folder to
+`%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Local\nspire-mcp` (the Python environment lives there
+too in that case).
 
 Environment variables: `NSPIRE_MCP_GUI_CONSENT=1` (skip the dialog), `NSPIRE_MCP_ACTION_TIMEOUT_S`
 (default 15), `NSPIRE_MCP_LOG_DIR`, `NSPIRE_EXE` (path to the TI-Nspire executable if not found).
