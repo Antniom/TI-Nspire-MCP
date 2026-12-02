@@ -232,6 +232,7 @@ class NspireDriver:
         self.exe_path = Path(exe_path)
         self._calculator_page_ready: bool = False
         self._last_main_hwnd: int | None = None
+        self._own_script_editor_hwnd: int | None = None
 
     # ------------------------------------------------------------------
     # Internal unlocked helpers (caller MUST hold GUI_LOCK)
@@ -358,6 +359,30 @@ class NspireDriver:
         fresh = get_window_info(main.hwnd) or main
         click_window(fresh, *CALC_FOCUS_CLICK_REL, relative=True, after_s=0.3, expected_pid=pid)
         self._calculator_page_ready = True
+
+    def _close_script_editor_unlocked(self, se_win: WindowInfo) -> None:
+        """Close a Script Editor window with WM_CLOSE (no keystrokes). If TI-Nspire asks a
+        question (e.g. unsaved script changes), stop and leave the decision to the user."""
+        import win32con
+        import win32gui
+
+        LOGGER.info("Closing Script Editor window %s before opening a fresh script", se_win.hwnd)
+        win32gui.PostMessage(se_win.hwnd, win32con.WM_CLOSE, 0, 0)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if find_script_editor_window() is None:
+                if self._own_script_editor_hwnd == se_win.hwnd:
+                    self._own_script_editor_hwnd = None
+                return
+            if find_nspire_dialogs(se_win.pid):
+                break
+            dsleep(0.1)
+        raise NspireError(
+            "An existing Script Editor window could not be closed automatically (TI-Nspire may be "
+            "asking about unsaved script changes). Nothing was answered or typed. Ask the user to "
+            "close the Script Editor window, then try again.",
+            screenshot_png=self._safe_capture(se_win),
+        )
 
     def _open_script_editor_unlocked(self, main: WindowInfo, title: str) -> WindowInfo:
         """Open Insert -> Script Editor -> Insert Script and complete the Script Title dialog.
@@ -652,18 +677,16 @@ class NspireDriver:
             main = self._ensure_running_unlocked()
             se_win = find_script_editor_window()
 
-            if new_page and se_win is not None:
-                # Close existing Script Editor so Insert Script cleanly opens a new script page.
-                focus_window(se_win.hwnd)
-                send_key_chord("ctrl+w", after_s=0.25, expected_pid=se_win.pid)
-                close_deadline = time.monotonic() + 2.0
-                while find_script_editor_window() is not None and time.monotonic() < close_deadline:
-                    dsleep(0.1)
-                if find_script_editor_window() is not None:
-                    raise NspireError(
-                        "Failed to close the existing Script Editor window before opening a new script page.",
-                        screenshot_png=self._safe_capture(se_win),
-                    )
+            # Reuse only a Script Editor this server opened (it is known to hold our script).
+            # One left over from the user or a previous session may be empty or hold
+            # someone else's script, so close it (window close, no keystrokes) and start fresh.
+            reusable = (
+                se_win is not None
+                and not new_page
+                and se_win.hwnd == self._own_script_editor_hwnd
+            )
+            if se_win is not None and not reusable:
+                self._close_script_editor_unlocked(se_win)
                 se_win = None
 
             if se_win is None:
@@ -671,6 +694,7 @@ class NspireDriver:
                     main,
                     title=(title or "").strip() or "mcp_script",
                 )
+                self._own_script_editor_hwnd = se_win.hwnd
 
             # Running/focusing a script switches the main document away from Calculator.
             self._calculator_page_ready = False
