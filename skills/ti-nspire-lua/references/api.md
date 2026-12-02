@@ -29,7 +29,8 @@ A working summary of the TI-Nspire scripting API (TI-Nspire Scripting API Refere
 
 ## 2. Event handlers (`on.*`)
 
-Define a handler by assigning a function to `on.<name>`. Only these names exist:
+Define a handler by assigning a function to `on.<name>`. The common ones (the guide also lists
+`on.destroy`, `on.getSymbolList`, `on.createMathBox`, `on.propertiesChanged`):
 
 | Handler | When |
 |---|---|

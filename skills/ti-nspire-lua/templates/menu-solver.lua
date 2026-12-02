@@ -121,7 +121,7 @@ local gc, W, H = nil, 318, 212
 
 local state = {
   screen = "menu", menuSel = 1,
-  inputs = {}, inputIdx = 1,
+  inputs = {}, inputIdx = 1, untouched = {},
   result = {}, scroll = 0,
   saved = {}, -- saved[moduleIndex] = { "1", "2", ... } last inputs per module
 }
@@ -248,7 +248,11 @@ local function startModule(i)
   end
   state.inputs, state.inputIdx, state.inputError = {}, 1, nil
   local prev = state.saved[i]
-  for k, f in ipairs(m.fields) do state.inputs[k] = (prev and prev[k]) or f[2] end
+  state.untouched = {}
+  for k, f in ipairs(m.fields) do
+    state.inputs[k] = (prev and prev[k]) or f[2]
+    state.untouched[k] = true
+  end
   state.screen = "input"
 end
 
@@ -335,9 +339,8 @@ end
 function on.charIn(ch)
   if state.screen ~= "input" then return end
   local fi = state.inputIdx
-  local default = MODULES[state.menuSel].fields[fi][2]
-  -- the first key typed replaces the default value
-  if state.inputs[fi] == default then state.inputs[fi] = "" end
+  -- the first key typed in a field replaces its pre-filled value
+  if state.untouched[fi] then state.inputs[fi] = ""; state.untouched[fi] = false end
   state.inputs[fi] = (state.inputs[fi] or "") .. ch
   platform.window:invalidate()
 end
@@ -345,6 +348,7 @@ end
 function on.backspaceKey()
   if state.screen == "input" then
     local fi = state.inputIdx
+    state.untouched[fi] = false
     state.inputs[fi] = (state.inputs[fi] or ""):sub(1, -2)
     platform.window:invalidate()
   end
