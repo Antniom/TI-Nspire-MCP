@@ -1,0 +1,8 @@
+mcp>=1.30.0
+mss>=10.0.0
+pillow>=10.0.0
+pywin32>=306
+pymupdf>=1.24.0
+lupa>=2.0
+pywinauto>=0.6.8
+pytest>=8.0.0

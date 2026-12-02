@@ -1,0 +1,657 @@
+"""High-level Windows GUI automation driver for TI-Nspire CX Student Software.
+
+Follows the ground-truth behaviors established against the real Java Swing app:
+- All text entry goes through CF_UNICODETEXT clipboard + Ctrl+V (never simulated typing).
+- A single global `GUI_LOCK` serializes every GUI operation.
+- Every GUI operation (except `status` / `dismiss_dialog`) ensures the app is running,
+  focuses the target window, performs the action, and attaches a screenshot on failure.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+from typing import Any, Literal
+
+from ..lua_tools import check_lua_syntax
+from .capture import capture_window_png
+from .clipboard import (
+    make_sentinel,
+    preserve_clipboard,
+    set_clipboard_text,
+    wait_for_clipboard_change,
+)
+from .input import click_screen, click_window, parse_key_chord, send_key_chord, send_keys
+from .win import (
+    WindowInfo,
+    ensure_dpi_aware,
+    find_main_window,
+    find_nspire_dialogs,
+    find_script_editor_window,
+    focus_window,
+    get_foreground_window_info,
+    get_system_dpi_scale,
+    get_window_info,
+    wait_for_window,
+)
+
+LOGGER = logging.getLogger(__name__)
+
+# Single global lock serializing all GUI actions (one GUI operation at a time).
+GUI_LOCK = threading.Lock()
+
+# Executable path (read-only installation directory — never modify).
+DEFAULT_NSPIRE_EXE = Path(
+    r"C:\Program Files\TI Education\TI-Nspire CX Student Software\TI-Nspire CX Student Software.exe"
+)
+
+# Timing constants (seconds)
+LAUNCH_TIMEOUT_S = 60.0
+POST_LAUNCH_SETTLE_S = 1.5
+CALC_EVAL_WAIT_S = 1.0
+SCRIPT_RUN_WAIT_S = 1.5
+CLIPBOARD_POLL_TIMEOUT_S = 0.55
+
+# Configurable 100%-DPI-normalised menu offsets relative to the main window client area.
+# Menu bar order: File | Edit | View | Insert | Tools | Window | Help
+MENU_BAR_Y_PX = 12
+INSERT_MENU_X_PX = 115
+MENU_DROPDOWN_TOP_PX = 24
+MENU_ITEM_HEIGHT_PX = 22
+SCRIPT_EDITOR_MENU_ROW = 13  # 1-indexed row of "Script Editor" under Insert menu
+SUBMENU_X_OFFSET_PX = 165    # Horizontal offset from Insert dropdown into Script Editor submenu
+
+# Script Editor pane click coordinates as fractions of the Script Editor window rect.
+# Editor occupies top ~70%, Console occupies bottom ~15% just above the status bar.
+EDITOR_CLICK_REL: tuple[float, float] = (0.50, 0.40)
+CONSOLE_CLICK_REL: tuple[float, float] = (0.25, 0.88)
+
+WindowTarget = Literal["main", "script_editor"]
+
+# Patterns that indicate a Lua compile/runtime error in the Script Editor console output.
+_LUA_ERROR_LINE_RE = re.compile(
+    r"(?:^\s*\d+\s*:\s+.+|stack traceback:|syntax error|runtime error|"
+    r"attempt to |expected near|bad argument #|^error\s*:)",
+    re.IGNORECASE,
+)
+
+
+class NspireError(RuntimeError):
+    """GUI driver error carrying an optional diagnostic PNG screenshot."""
+
+    def __init__(self, message: str, screenshot_png: bytes | None = None) -> None:
+        super().__init__(message)
+        self.screenshot_png = screenshot_png
+
+
+def validate_tns_path(path: str, *, must_exist: bool = False) -> Path:
+    """Validate an absolute `.tns` document path."""
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Document path must be a non-empty string.")
+    p = Path(path.strip())
+    if not p.is_absolute():
+        raise ValueError(f"Document path must be an absolute path, got: {path!r}")
+    if p.suffix.lower() != ".tns":
+        raise ValueError(f"Document path must have a .tns extension, got: {path!r}")
+    if must_exist and not p.is_file():
+        raise FileNotFoundError(f"TI-Nspire document not found: {p}")
+    return p
+
+
+def diff_console(before: str, after: str) -> str:
+    """Return only the newly appended tail of the Script Editor console."""
+    norm_before = before.replace("\r\n", "\n").replace("\r", "\n")
+    norm_after = after.replace("\r\n", "\n").replace("\r", "\n")
+
+    if norm_after == norm_before:
+        return ""
+    if not norm_before:
+        return norm_after.strip("\n")
+    if norm_after.startswith(norm_before):
+        return norm_after[len(norm_before) :].lstrip("\n").rstrip("\n")
+
+    before_lines = norm_before.splitlines()
+    after_lines = norm_after.splitlines()
+
+    # Find longest common prefix of lines.
+    common = 0
+    limit = min(len(before_lines), len(after_lines))
+    while common < limit and before_lines[common] == after_lines[common]:
+        common += 1
+
+    if common > 0:
+        return "\n".join(after_lines[common:]).strip("\n")
+
+    if len(after_lines) > len(before_lines):
+        return "\n".join(after_lines[len(before_lines) :]).strip("\n")
+
+    return norm_after.strip("\n")
+
+
+def detect_lua_console_error(console_new: str) -> str | None:
+    """Inspect new console lines and return the first error message if a Lua error occurred."""
+    if not console_new or not console_new.strip():
+        return None
+    for raw_line in console_new.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _LUA_ERROR_LINE_RE.search(line):
+            return line
+    return None
+
+
+class NspireDriver:
+    """Stateful Windows GUI driver for TI-Nspire CX Student Software."""
+
+    def __init__(self, exe_path: Path | str | None = None) -> None:
+        if exe_path is None:
+            env_exe = os.environ.get("NSPIRE_EXE")
+            exe_path = Path(env_exe) if env_exe else DEFAULT_NSPIRE_EXE
+        self.exe_path = Path(exe_path)
+        self._calculator_page_ready: bool = False
+        self._last_main_hwnd: int | None = None
+
+    # ------------------------------------------------------------------
+    # Internal unlocked helpers (caller MUST hold GUI_LOCK)
+    # ------------------------------------------------------------------
+
+    def _safe_capture(self, win: WindowInfo | None) -> bytes | None:
+        """Best-effort diagnostic screenshot without raising."""
+        if win is None:
+            return None
+        try:
+            fresh = get_window_info(win.hwnd) or win
+            return capture_window_png(fresh.rect)
+        except Exception as exc:
+            LOGGER.debug("Diagnostic screenshot failed: %s", exc)
+            return None
+
+    def _ensure_running_unlocked(self, timeout: float = LAUNCH_TIMEOUT_S) -> WindowInfo:
+        ensure_dpi_aware()
+        win = find_main_window()
+        if win is not None:
+            if self._last_main_hwnd != win.hwnd:
+                self._calculator_page_ready = False
+                self._last_main_hwnd = win.hwnd
+            return win
+
+        if not self.exe_path.is_file():
+            raise NspireError(
+                f"TI-Nspire executable not found at {self.exe_path}. "
+                "Verify TI-Nspire CX Student Software is installed or set NSPIRE_EXE."
+            )
+
+        LOGGER.info("Launching TI-Nspire CX Student Software: %s", self.exe_path)
+        # Only permitted subprocess call in the package (per SPEC).
+        subprocess.Popen([str(self.exe_path)], close_fds=True)
+
+        win = wait_for_window(find_main_window, timeout=timeout, poll_interval=0.35)
+        if win is None:
+            raise NspireError(
+                f"Timed out after {timeout:.0f}s waiting for TI-Nspire main window to appear."
+            )
+
+        time.sleep(POST_LAUNCH_SETTLE_S)
+        fresh = get_window_info(win.hwnd) or win
+        self._calculator_page_ready = False
+        self._last_main_hwnd = fresh.hwnd
+        return fresh
+
+    def _resolve_target_window_unlocked(self, window: WindowTarget) -> WindowInfo:
+        main = self._ensure_running_unlocked()
+        if window == "main":
+            return main
+        if window == "script_editor":
+            se = find_script_editor_window()
+            if se is None:
+                raise NspireError(
+                    "Script Editor window is not open. Run nspire_run_lua_script first to open it.",
+                    screenshot_png=self._safe_capture(main),
+                )
+            return se
+        raise ValueError(f"Unknown window target {window!r}; expected 'main' or 'script_editor'.")
+
+    def _paste_text_unlocked(self, text: str, select_all: bool = False) -> None:
+        set_clipboard_text(text)
+        if select_all:
+            send_key_chord("ctrl+a", after_s=0.08)
+        send_key_chord("ctrl+v", after_s=0.14)
+
+    def _ensure_calculator_page_unlocked(self, main: WindowInfo) -> None:
+        if self._calculator_page_ready:
+            return
+        focus_window(main.hwnd)
+        # Ctrl+I opens the "add page" app chooser; pressing `1` inserts a Calculator page.
+        send_key_chord("ctrl+i", after_s=0.45)
+        send_key_chord("1", after_s=0.65)
+        self._calculator_page_ready = True
+
+    def _open_script_editor_unlocked(self, main: WindowInfo, title: str) -> WindowInfo:
+        """Open Insert -> Script Editor -> Insert Script and complete the Script Title dialog.
+
+        Tries keyboard navigation first (Alt -> i -> Down x12 -> Right -> Enter), then falls
+        back to DPI-scaled client-area menu clicks, verifying by window enumeration after each.
+        """
+        # Attempt 1: Keyboard navigation
+        LOGGER.info("Opening Script Editor via keyboard menu navigation")
+        focus_window(main.hwnd)
+        send_key_chord("alt", after_s=0.25)
+        send_key_chord("i", after_s=0.35)
+        for _ in range(SCRIPT_EDITOR_MENU_ROW - 1):
+            send_key_chord("down", after_s=0.05)
+        send_key_chord("right", after_s=0.25)
+        send_key_chord("enter", after_s=0.65)
+
+        # Complete the modal "Script Title" dialog (text field is focused by default).
+        self._paste_text_unlocked(title, select_all=True)
+        send_key_chord("enter", after_s=0.3)
+
+        se = wait_for_window(find_script_editor_window, timeout=4.0, poll_interval=0.2)
+        if se is not None:
+            return se
+
+        # Clean up any open menu / stray dialog before fallback click attempt.
+        LOGGER.info("Keyboard Script Editor navigation did not open window; trying click fallback")
+        focus_window(main.hwnd)
+        send_key_chord("escape", after_s=0.15)
+        send_key_chord("escape", after_s=0.25)
+
+        # Attempt 2: DPI-scaled client-area click fallback
+        fresh_main = focus_window(main.hwnd)
+        c_left, c_top, _, _ = fresh_main.client_rect
+        scale = fresh_main.dpi_scale
+
+        insert_x = c_left + int(round(INSERT_MENU_X_PX * scale))
+        menubar_y = c_top + int(round(MENU_BAR_Y_PX * scale))
+        script_editor_y = c_top + int(
+            round((MENU_DROPDOWN_TOP_PX + (SCRIPT_EDITOR_MENU_ROW - 0.5) * MENU_ITEM_HEIGHT_PX) * scale)
+        )
+        submenu_x = c_left + int(round((INSERT_MENU_X_PX + SUBMENU_X_OFFSET_PX) * scale))
+
+        click_screen(insert_x, menubar_y, after_s=0.35)
+        click_screen(insert_x, script_editor_y, after_s=0.35)
+        click_screen(submenu_x, script_editor_y, after_s=0.65)
+
+        # Complete the modal "Script Title" dialog.
+        self._paste_text_unlocked(title, select_all=True)
+        send_key_chord("enter", after_s=0.3)
+
+        se = wait_for_window(find_script_editor_window, timeout=5.0, poll_interval=0.2)
+        if se is not None:
+            return se
+
+        raise NspireError(
+            "Failed to open the Script Editor window via Insert -> Script Editor -> Insert Script "
+            "(both keyboard navigation and menu click fallback failed). "
+            "Verify the main window is unobstructed and not blocked by a modal dialog.",
+            screenshot_png=self._safe_capture(fresh_main),
+        )
+
+    def _read_console_unlocked(self, se_win: WindowInfo) -> str:
+        """Click inside the Script Editor Console pane and copy all text via Ctrl+A, Ctrl+C."""
+        fresh_se = focus_window(se_win.hwnd)
+        click_window(fresh_se, CONSOLE_CLICK_REL[0], CONSOLE_CLICK_REL[1], relative=True, after_s=0.15)
+
+        sentinel = make_sentinel()
+        set_clipboard_text(sentinel)
+        send_key_chord("ctrl+a", after_s=0.10)
+        send_key_chord("ctrl+c", after_s=0.05)
+
+        changed, text = wait_for_clipboard_change(sentinel, timeout=CLIPBOARD_POLL_TIMEOUT_S)
+        if not changed or text is None:
+            # Empty console leaves clipboard untouched.
+            return ""
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+    # ------------------------------------------------------------------
+    # Public thread-safe GUI operations
+    # ------------------------------------------------------------------
+
+    def launch(self) -> dict[str, Any]:
+        """Launch TI-Nspire CX Student Software if not already running and return main window info."""
+        with GUI_LOCK:
+            win = self._ensure_running_unlocked()
+            return {
+                "running": True,
+                "title": win.title,
+                "window": win.to_dict(),
+            }
+
+    def status(self) -> dict[str, Any]:
+        """Inspect whether TI-Nspire is running, window titles/rects, and DPI scale (does not launch)."""
+        with GUI_LOCK:
+            ensure_dpi_aware()
+            main = find_main_window()
+            se = find_script_editor_window()
+            dialogs = find_nspire_dialogs(main.pid) if main is not None else []
+            dpi_scale = main.dpi_scale if main is not None else get_system_dpi_scale()
+            return {
+                "running": main is not None,
+                "dpi_scale": round(dpi_scale, 4),
+                "main_window": main.to_dict() if main is not None else None,
+                "script_editor_window": se.to_dict() if se is not None else None,
+                "open_dialogs": [d.to_dict() for d in dialogs],
+                "calculator_page_ready": self._calculator_page_ready if main is not None else False,
+            }
+
+    def screenshot(self, window: WindowTarget = "main") -> bytes:
+        """Focus the requested TI-Nspire window and return a window-only PNG screenshot."""
+        with GUI_LOCK:
+            target = self._resolve_target_window_unlocked(window)
+            fresh = focus_window(target.hwnd, settle_s=0.18)
+            return capture_window_png(fresh.rect)
+
+    def calculate(self, expression: str, approximate: bool = False) -> dict[str, Any]:
+        """Evaluate a numeric expression on a Calculator page (non-CAS edition).
+
+        Returns `{ok, expression, result, approximate}` on success, or raises `NspireError`
+        (with screenshot if copy failed) / returns `{ok: False, expression, error}` if
+        Calculator reports `"Error: ..."`.
+        """
+        if not isinstance(expression, str) or not expression.strip():
+            raise ValueError("expression must be a non-empty string.")
+
+        expr = expression.strip()
+        with GUI_LOCK, preserve_clipboard():
+            main = self._ensure_running_unlocked()
+            self._ensure_calculator_page_unlocked(main)
+            focus_window(main.hwnd)
+
+            # Select entry line, paste expression, and evaluate.
+            send_key_chord("ctrl+a", after_s=0.08)
+            self._paste_text_unlocked(expr, select_all=False)
+            send_key_chord("ctrl+enter" if approximate else "enter", after_s=0.05)
+            time.sleep(CALC_EVAL_WAIT_S)
+
+            # Read last result from history via Up -> Ctrl+C using a clipboard sentinel.
+            sentinel = make_sentinel()
+            set_clipboard_text(sentinel)
+            send_key_chord("up", after_s=0.15)
+            send_key_chord("ctrl+c", after_s=0.05)
+            changed, copied = wait_for_clipboard_change(sentinel, timeout=CLIPBOARD_POLL_TIMEOUT_S)
+
+            modal_detected = (not changed) or (copied is None) or (copied.strip() == expr)
+            if modal_detected:
+                # Errors in Calculator pop up a modal Error dialog inside the Swing canvas;
+                # pressing Enter dismisses it, leaving "Error: <message>" in the history.
+                LOGGER.info("Calculator copy unchanged/echoed expression; dismissing modal Error dialog")
+                send_key_chord("enter", after_s=0.45)
+
+                sentinel2 = make_sentinel()
+                set_clipboard_text(sentinel2)
+                send_key_chord("up", after_s=0.15)
+                send_key_chord("ctrl+c", after_s=0.05)
+                changed2, copied2 = wait_for_clipboard_change(
+                    sentinel2, timeout=CLIPBOARD_POLL_TIMEOUT_S
+                )
+                if changed2 and copied2 is not None:
+                    copied = copied2
+                    changed = True
+
+            # Return cursor to the entry line so the next evaluation starts cleanly.
+            send_key_chord("down", after_s=0.08)
+            send_key_chord("end", after_s=0.08)
+
+            if not changed or copied is None:
+                raise NspireError(
+                    f"Could not read Calculator result for {expr!r} (clipboard did not update). "
+                    "Ensure a Calculator page is active and no dialog is blocking input.",
+                    screenshot_png=self._safe_capture(main),
+                )
+
+            result_text = copied.strip()
+            if result_text.lower().startswith("error:") or result_text.lower().startswith("error "):
+                return {
+                    "ok": False,
+                    "expression": expr,
+                    "error": result_text,
+                    "approximate": approximate,
+                }
+
+            return {
+                "ok": True,
+                "expression": expr,
+                "result": result_text,
+                "approximate": approximate,
+            }
+
+    def run_lua_script(
+        self,
+        code: str,
+        title: str = "mcp_script",
+        new_page: bool = False,
+        skip_syntax_check: bool = False,
+    ) -> tuple[dict[str, Any], bytes | None]:
+        """Push a Lua script into the Script Editor, run it (Ctrl+S), read console diff,
+        and capture a main-window screenshot.
+
+        Returns `(result_dict, screenshot_png_bytes)`.
+        """
+        if not isinstance(code, str):
+            raise ValueError("code must be a string.")
+
+        warnings: list[str] = []
+        if not skip_syntax_check:
+            check = check_lua_syntax(code)
+            warnings = check.get("warnings", [])
+            if not check.get("ok"):
+                err_payload: dict[str, Any] = {
+                    "status": "error",
+                    "console_new": "",
+                    "error": f"Syntax check failed (not sent to TI-Nspire): {check.get('error', 'syntax error')}",
+                }
+                if "line" in check:
+                    err_payload["line"] = check["line"]
+                if warnings:
+                    err_payload["warnings"] = warnings
+                return err_payload, None
+
+        with GUI_LOCK, preserve_clipboard():
+            main = self._ensure_running_unlocked()
+            se_win = find_script_editor_window()
+
+            if new_page and se_win is not None:
+                # Close existing Script Editor so Insert Script cleanly opens a new script page.
+                focus_window(se_win.hwnd)
+                send_key_chord("ctrl+w", after_s=0.45)
+                se_win = None
+
+            if se_win is None:
+                se_win = self._open_script_editor_unlocked(main, title=title or "mcp_script")
+                # Opening a script page switches the active page away from Calculator.
+                self._calculator_page_ready = False
+
+            console_before = self._read_console_unlocked(se_win)
+
+            # Focus the code editor pane, replace all code, and execute via Ctrl+S ("Set Script").
+            fresh_se = focus_window(se_win.hwnd)
+            click_window(fresh_se, EDITOR_CLICK_REL[0], EDITOR_CLICK_REL[1], relative=True, after_s=0.15)
+            self._paste_text_unlocked(code, select_all=True)
+            send_key_chord("ctrl+s", after_s=0.1)
+            time.sleep(SCRIPT_RUN_WAIT_S)
+
+            console_after = self._read_console_unlocked(fresh_se)
+            console_new = diff_console(console_before, console_after)
+            err_line = detect_lua_console_error(console_new)
+
+            # Focus main window to capture the rendered Lua page.
+            fresh_main = focus_window(main.hwnd, settle_s=0.25)
+            png_bytes = self._safe_capture(fresh_main)
+
+            payload: dict[str, Any] = {
+                "status": "error" if err_line else "running",
+                "console_new": console_new,
+            }
+            if err_line:
+                payload["error"] = err_line
+            if warnings:
+                payload["warnings"] = warnings
+            return payload, png_bytes
+
+    def get_console(self) -> str:
+        """Read the full text of the Script Editor Console pane."""
+        with GUI_LOCK, preserve_clipboard():
+            se_win = self._resolve_target_window_unlocked("script_editor")
+            return self._read_console_unlocked(se_win)
+
+    def send_keys(self, keys: list[str], window: WindowTarget = "main") -> dict[str, Any]:
+        """Send validated key chords to the specified TI-Nspire window."""
+        # Validate upfront before acquiring lock or stealing focus.
+        if not isinstance(keys, list) or not keys:
+            raise ValueError("keys must be a non-empty list of key chord strings.")
+        for chord in keys:
+            parse_key_chord(chord)
+
+        with GUI_LOCK:
+            target = self._resolve_target_window_unlocked(window)
+            focus_window(target.hwnd)
+            send_keys(keys)
+            return {"sent": keys, "window": window, "title": target.title}
+
+    def paste_text(self, text: str, window: WindowTarget = "main") -> dict[str, Any]:
+        """Paste Unicode text via the clipboard (Ctrl+V) into the focused control of `window`."""
+        if not isinstance(text, str):
+            raise ValueError("text must be a string.")
+        with GUI_LOCK, preserve_clipboard():
+            target = self._resolve_target_window_unlocked(window)
+            focus_window(target.hwnd)
+            self._paste_text_unlocked(text, select_all=False)
+            return {"pasted_chars": len(text), "window": window, "title": target.title}
+
+    def click(
+        self,
+        x: float,
+        y: float,
+        window: WindowTarget = "main",
+        relative: bool = True,
+    ) -> dict[str, Any]:
+        """Click inside `window` at relative fractions [0..1] or pixel offsets from top-left."""
+        with GUI_LOCK:
+            target = self._resolve_target_window_unlocked(window)
+            fresh = focus_window(target.hwnd)
+            sx, sy = click_window(fresh, x, y, relative=relative)
+            return {
+                "clicked_screen": {"x": sx, "y": sy},
+                "window": window,
+                "relative": relative,
+                "title": fresh.title,
+            }
+
+    def save_document(self, path: str) -> dict[str, Any]:
+        """Save the active TI-Nspire document to an absolute `.tns` path via Ctrl+S."""
+        target_path = validate_tns_path(path, must_exist=False)
+        if not target_path.parent.exists():
+            raise ValueError(f"Parent directory does not exist: {target_path.parent}")
+
+        existed_before = target_path.exists()
+        prev_mtime = target_path.stat().st_mtime if existed_before else None
+
+        with GUI_LOCK, preserve_clipboard():
+            main = self._ensure_running_unlocked()
+            focus_window(main.hwnd)
+
+            send_key_chord("ctrl+s", after_s=0.75)
+
+            # Paste target path into the Swing Save As file chooser filename field and press Enter.
+            self._paste_text_unlocked(str(target_path), select_all=True)
+            send_key_chord("enter", after_s=0.65)
+
+            # Handle "replace existing file?" confirmation dialog if present.
+            if existed_before or find_nspire_dialogs(main.pid):
+                send_key_chord("enter", after_s=0.65)
+
+            # Wait briefly for file to appear or update on disk.
+            deadline = time.monotonic() + 3.0
+            saved = False
+            while time.monotonic() < deadline:
+                if target_path.is_file():
+                    if not existed_before or target_path.stat().st_mtime != prev_mtime:
+                        saved = True
+                        break
+                time.sleep(0.2)
+
+            fresh_main = get_window_info(main.hwnd) or main
+            if not saved:
+                raise NspireError(
+                    f"Save to {target_path} could not be confirmed on disk. "
+                    "Note: if the document was already named on disk, Ctrl+S saves in place "
+                    "without opening a Save As dialog. Inspect the attached screenshot.",
+                    screenshot_png=self._safe_capture(fresh_main),
+                )
+
+            return {
+                "saved": True,
+                "path": str(target_path),
+                "main_title": fresh_main.title,
+            }
+
+    def open_document(self, path: str) -> dict[str, Any]:
+        """Open an existing `.tns` document via Ctrl+O + clipboard path paste + Enter."""
+        # TODO: verify whether TI-Nspire CX Student Software.exe accepts a .tns path as a command-line argument.
+        target_path = validate_tns_path(path, must_exist=True)
+
+        with GUI_LOCK, preserve_clipboard():
+            main = self._ensure_running_unlocked()
+            focus_window(main.hwnd)
+
+            send_key_chord("ctrl+o", after_s=0.75)
+            self._paste_text_unlocked(str(target_path), select_all=True)
+            send_key_chord("enter", after_s=1.2)
+
+            self._calculator_page_ready = False
+            fresh_main = get_window_info(main.hwnd) or main
+            return {
+                "opened": True,
+                "path": str(target_path),
+                "main_title": fresh_main.title,
+            }
+
+    def dismiss_dialog(self) -> dict[str, Any]:
+        """Best-effort dismiss a foreground TI-Nspire modal dialog via Enter/Escape."""
+        with GUI_LOCK:
+            ensure_dpi_aware()
+            main = find_main_window()
+            if main is None:
+                return {"dismissed": False, "detail": "TI-Nspire is not running."}
+
+            dialogs_before = find_nspire_dialogs(main.pid)
+            fg = get_foreground_window_info()
+
+            if dialogs_before:
+                focus_window(dialogs_before[0].hwnd, settle_s=0.1)
+            elif fg is None or fg.pid != main.pid:
+                focus_window(main.hwnd, settle_s=0.1)
+
+            sent: list[str] = ["enter"]
+            send_key_chord("enter", after_s=0.35)
+
+            dialogs_mid = find_nspire_dialogs(main.pid)
+            if dialogs_mid:
+                focus_window(dialogs_mid[0].hwnd, settle_s=0.08)
+                send_key_chord("escape", after_s=0.35)
+                sent.append("escape")
+
+            dialogs_after = find_nspire_dialogs(main.pid)
+            return {
+                "dismissed": len(dialogs_after) < len(dialogs_before) or len(dialogs_before) == 0,
+                "keys_sent": sent,
+                "dialogs_before": [d.title for d in dialogs_before],
+                "dialogs_remaining": [d.title for d in dialogs_after],
+            }
+
+
+_DEFAULT_DRIVER: NspireDriver | None = None
+
+
+def get_driver() -> NspireDriver:
+    """Return the process-wide singleton `NspireDriver` instance."""
+    global _DEFAULT_DRIVER
+    if _DEFAULT_DRIVER is None:
+        _DEFAULT_DRIVER = NspireDriver()
+    return _DEFAULT_DRIVER
