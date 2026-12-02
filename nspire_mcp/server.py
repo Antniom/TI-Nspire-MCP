@@ -415,6 +415,30 @@ def create_server(
             return _error_result(f"Reading Script Editor console failed: {exc}")
 
     @server.tool(
+        name="nspire_get_script_source",
+        description=(
+            "Read the Lua source of the script on the currently shown page of the active TI-Nspire "
+            "document (Insert > Script Editor > Edit Script, select all, copy, close the editor). "
+            "Use it to study or modify an existing Lua app; open the .tns first with "
+            "`nspire_open_document`. Nothing in the document is changed. Limitations: the page "
+            "shown must hold a Lua script; steals desktop focus; one GUI action at a time."
+            + _GUI_CONSENT_NOTICE
+        ),
+        structured_output=False,
+    )
+    def nspire_get_script_source() -> Any:
+        denied = _require_consent()
+        if denied is not None:
+            return denied
+        try:
+            return _drv().get_script_source()
+        except NspireError as exc:
+            return _error_result(str(exc), exc.screenshot_png)
+        except Exception as exc:
+            LOGGER.exception("nspire_get_script_source failed")
+            return _error_result(f"Reading the script source failed: {exc}")
+
+    @server.tool(
         name="nspire_send_keys",
         description=(
             "Low-level escape hatch: send a sequence of keyboard chords (e.g. `['ctrl+i', '1']`, "

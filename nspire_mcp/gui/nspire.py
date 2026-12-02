@@ -67,6 +67,8 @@ SCRIPT_TITLE_DIALOG = "Script Title"
 # Point inside the Calculator work area (fractions of the main window): right of the
 # Documents Toolbox, low in the page where a new page is empty. Measured at 1268x923.
 CALC_FOCUS_CLICK_REL = (0.64, 0.78)
+# File Name text field of the Swing Open dialog, as fractions of the dialog window.
+OPEN_DIALOG_FILENAME_REL = (0.57, 0.76)
 SCRIPT_RUN_WAIT_S = 1.5
 CLIPBOARD_POLL_TIMEOUT_S = 1.5
 
@@ -746,6 +748,48 @@ class NspireDriver:
                 payload["warnings"] = warnings
             return payload, png_bytes
 
+    def get_script_source(self) -> dict[str, Any]:
+        """Open the shown page's script in the Script Editor (Edit Script), copy it, close."""
+        with gui_action("get_script_source"), preserve_clipboard():
+            main = self._ensure_running_unlocked()
+            pid = main.pid
+            existing = find_script_editor_window()
+            if existing is not None:
+                self._close_script_editor_unlocked(existing)
+            focus_window(main.hwnd)
+            # Insert menu -> Script Editor (2nd from bottom; disabled Image row is skipped)
+            # -> submenu -> Edit Script (2nd item). Verified live.
+            for chord in ("alt", "i", "up", "up", "right", "down", "enter"):
+                send_key_chord(chord, after_s=0.2, expected_pid=pid)
+            se_win = None
+            wait_until = time.monotonic() + 5.0
+            while time.monotonic() < wait_until:
+                se_win = find_script_editor_window()
+                if se_win is not None:
+                    break
+                dsleep(0.15)
+            if se_win is None:
+                for _ in range(3):
+                    send_key_chord("escape", after_s=0.1, expected_pid=pid)
+                raise NspireError(
+                    "The Script Editor did not open (the shown page may not hold a Lua script).",
+                    screenshot_png=self._safe_capture(get_window_info(main.hwnd) or main),
+                )
+            self._calculator_page_ready = False
+            dsleep(0.6)
+            fresh_se = focus_window(se_win.hwnd)
+            click_window(
+                fresh_se, EDITOR_CLICK_REL[0], EDITOR_CLICK_REL[1],
+                relative=True, after_s=0.15, expected_pid=fresh_se.pid,
+            )
+            ok, source = self._copy_after_keys_unlocked(["ctrl+a"], fresh_se.pid, "script source")
+            send_key_chord("ctrl+home", after_s=0.05, expected_pid=fresh_se.pid)
+            self._close_script_editor_unlocked(fresh_se)
+            if not ok or source is None:
+                raise NspireError("Could not copy the script source from the Script Editor.")
+            source = source.replace("\r\n", "\n")
+            return {"source": source, "lines": source.count("\n") + 1}
+
     def get_console(self) -> str:
         """Read the full text of the Script Editor Console pane."""
         with gui_action("get_console"), preserve_clipboard():
@@ -894,10 +938,36 @@ class NspireDriver:
                     screenshot_png=self._safe_capture(fresh_main),
                 )
 
+            # The Swing file chooser opens with focus on the "Look In" combo, so a paste
+            # goes nowhere. Click the File Name field (fixed position near the dialog
+            # bottom), paste, and confirm the field holds the path before pressing Enter.
+            dialog = next(
+                (d for d in find_nspire_dialogs(pid) if d.title.strip() == "Open"),
+                None,
+            )
+            if dialog is None:
+                fresh_main = get_window_info(main.hwnd) or main
+                raise NspireError(
+                    "A dialog appeared after Ctrl+O but it is not TI-Nspire's Open dialog. "
+                    "Nothing was typed.",
+                    screenshot_png=self._safe_capture(fresh_main),
+                )
+            dialog = focus_window(dialog.hwnd, settle_s=0.15)
+            click_window(dialog, *OPEN_DIALOG_FILENAME_REL, relative=True, expected_pid=pid)
+            dsleep(0.15)
             self._paste_text_unlocked(str(target_path), select_all=True, expected_pid=pid)
+            ok, field = self._copy_after_keys_unlocked(["ctrl+a"], pid, "open dialog file name")
+            if not ok or (field or "").strip() != str(target_path):
+                send_key_chord("escape", after_s=0.3, expected_pid=pid)
+                fresh_main = get_window_info(main.hwnd) or main
+                raise NspireError(
+                    "Could not place the path in the Open dialog's File Name field "
+                    f"(field read back {field!r}); the dialog was cancelled.",
+                    screenshot_png=self._safe_capture(fresh_main),
+                )
             send_key_chord("enter", after_s=0.50, expected_pid=pid)
 
-            if not self._wait_for_dialog_state_unlocked(main, want_open=False, timeout=2.5):
+            if not self._wait_for_dialog_state_unlocked(main, want_open=False, timeout=4.0):
                 fresh_main = get_window_info(main.hwnd) or main
                 raise NspireError(
                     f"Open dialog or error popup remained open after attempting to open {target_path}. "

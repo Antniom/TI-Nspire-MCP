@@ -312,6 +312,27 @@ def send_keys(
         send_key_chord(chord, after_s=delay_s, expected_pid=expected_pid)
 
 
+def _pid_at_point(x: int, y: int) -> int | None:
+    """PID of the top-level window under screen point (x, y)."""
+    user32 = _get_user32()
+    wfp = user32.WindowFromPoint
+    wfp.argtypes = [wintypes.POINT]
+    wfp.restype = wintypes.HWND
+    get_anc = user32.GetAncestor
+    get_anc.argtypes = [wintypes.HWND, wintypes.UINT]
+    get_anc.restype = wintypes.HWND
+    gwtpid = user32.GetWindowThreadProcessId
+    gwtpid.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    gwtpid.restype = wintypes.DWORD
+    hwnd = wfp(wintypes.POINT(x, y))
+    if not hwnd:
+        return None
+    root = get_anc(hwnd, 2) or hwnd  # GA_ROOT
+    pid = wintypes.DWORD(0)
+    gwtpid(root, ctypes.byref(pid))
+    return pid.value or None
+
+
 def click_screen(
     x: int,
     y: int,
@@ -327,6 +348,14 @@ def click_screen(
     set_pos.restype = wintypes.BOOL
 
     ix, iy = int(round(x)), int(round(y))
+    if expected_pid is not None:
+        # Never click a point owned by another app (e.g. a window that moved in front).
+        owner = _pid_at_point(ix, iy)
+        if owner != expected_pid:
+            raise RuntimeError(
+                f"Click at ({ix}, {iy}) aborted: that point belongs to another app (pid {owner}), "
+                "not TI-Nspire."
+            )
     if not set_pos(ix, iy):
         raise RuntimeError(f"SetCursorPos({ix}, {iy}) failed (last_error={ctypes.get_last_error()}).")
     dsleep(0.02)
@@ -343,7 +372,9 @@ def click_screen(
     try:
         dsleep(0.025)
     finally:
-        _send_inputs([up])
+        # Always release the button, even past the deadline: a held button turns the
+        # user's next mouse move into a drag/resize of whatever is underneath.
+        _send_inputs([up], enforce_deadline=False)
     if after_s > 0:
         dsleep(after_s)
     return ix, iy

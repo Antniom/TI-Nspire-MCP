@@ -27,6 +27,7 @@ EXPECTED_TOOLS: dict[str, set[str]] = {
     "nspire_calculate": {"expression", "approximate"},
     "nspire_run_lua_script": {"code", "title", "new_page", "skip_syntax_check"},
     "nspire_get_console": set(),
+    "nspire_get_script_source": set(),
     "nspire_send_keys": {"keys", "window"},
     "nspire_paste_text": {"text", "window"},
     "nspire_click": {"x", "y", "window", "relative"},

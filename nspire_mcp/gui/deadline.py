@@ -123,6 +123,12 @@ def gui_action(name: str, timeout_s: float | None = None) -> Iterator[None]:
     outcome = "ok"
     LOGGER.info("GUI action start: %s (limit %.1fs)", name, limit)
     try:
+        from .win import snapshot_top_windows
+
+        windows_before = snapshot_top_windows()
+    except Exception:
+        windows_before = None
+    try:
         yield
     except ActionTimeoutError as exc:
         outcome = f"timeout: {exc}"
@@ -133,6 +139,13 @@ def gui_action(name: str, timeout_s: float | None = None) -> Iterator[None]:
     finally:
         _local.deadline = None
         _release_modifiers()
+        if windows_before is not None:
+            try:
+                from .win import log_window_changes, snapshot_top_windows
+
+                log_window_changes(windows_before, snapshot_top_windows(), name)
+            except Exception:
+                pass
         GUI_LOCK.release()
         level = logging.WARNING if outcome != "ok" else logging.INFO
         LOGGER.log(level, "GUI action end: %s -> %s in %.2fs", name, outcome, time.monotonic() - start)

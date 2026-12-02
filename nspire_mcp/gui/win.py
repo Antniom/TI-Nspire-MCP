@@ -378,3 +378,38 @@ def wait_for_window(
         if time.monotonic() >= deadline:
             return None
         dsleep(poll_interval)
+
+
+def snapshot_top_windows() -> dict[int, tuple[tuple[int, int, int, int], int, str]]:
+    """Rect, pid and title of every visible top-level window (for detecting side effects)."""
+    import win32gui
+    import win32process
+
+    ensure_dpi_aware()  # same coordinate space before and after the action
+    snap: dict[int, tuple[tuple[int, int, int, int], int, str]] = {}
+
+    def _cb(hwnd: int, _: object) -> bool:
+        try:
+            if win32gui.IsWindowVisible(hwnd):
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                snap[hwnd] = (tuple(win32gui.GetWindowRect(hwnd)), int(pid), win32gui.GetWindowText(hwnd)[:60])
+        except Exception:
+            pass
+        return True
+
+    try:
+        win32gui.EnumWindows(_cb, None)
+    except Exception as exc:
+        LOGGER.debug("EnumWindows failed: %s", exc)
+    return snap
+
+
+def log_window_changes(before: dict, after: dict, action: str) -> None:
+    """Log a WARNING for every visible window that moved or resized during an action."""
+    for hwnd, (rect, pid, title) in after.items():
+        old = before.get(hwnd)
+        if old is not None and old[0] != rect:
+            LOGGER.warning(
+                "Window changed during %s: hwnd=%s pid=%s title=%r %s -> %s",
+                action, hwnd, pid, title, old[0], rect,
+            )
