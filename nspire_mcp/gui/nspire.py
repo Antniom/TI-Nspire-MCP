@@ -63,6 +63,9 @@ DEFAULT_NSPIRE_EXE = Path(
 LAUNCH_TIMEOUT_S = 60.0
 POST_LAUNCH_SETTLE_S = 4.0
 CALC_EVAL_WAIT_S = 1.0
+# Point inside the Calculator work area (fractions of the main window): right of the
+# Documents Toolbox, low in the page where a new page is empty. Measured at 1268x923.
+CALC_FOCUS_CLICK_REL = (0.64, 0.78)
 SCRIPT_RUN_WAIT_S = 1.5
 CLIPBOARD_POLL_TIMEOUT_S = 1.5
 
@@ -354,6 +357,11 @@ class NspireDriver:
         # Ctrl+I opens the "add page" app chooser; pressing `1` inserts a Calculator page.
         send_key_chord("ctrl+i", after_s=0.8, expected_pid=pid)
         send_key_chord("1", after_s=1.5, expected_pid=pid)
+        # Verified live: after inserting a page, keyboard focus stays on the page thumbnail
+        # in the left Documents Toolbox, so the first paste is lost. Click the empty lower
+        # part of the new (empty) Calculator page to put focus on its entry line.
+        fresh = get_window_info(main.hwnd) or main
+        click_window(fresh, *CALC_FOCUS_CLICK_REL, relative=True, after_s=0.3, expected_pid=pid)
         self._calculator_page_ready = True
 
     def _open_script_editor_unlocked(self, main: WindowInfo, title: str) -> WindowInfo:
