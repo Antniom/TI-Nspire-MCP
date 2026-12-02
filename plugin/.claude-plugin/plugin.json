@@ -1,0 +1,9 @@
+{
+  "name": "ti-nspire",
+  "version": "0.1.0",
+  "description": "Write TI-Nspire CX Lua apps from proven templates, and let Claude drive the TI-Nspire CX Student Software on Windows to run, test and save them.",
+  "author": {
+    "name": "nspire-mcp"
+  },
+  "keywords": ["ti-nspire", "lua", "calculator", "education"]
+}

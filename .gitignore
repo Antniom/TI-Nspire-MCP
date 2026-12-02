@@ -7,3 +7,4 @@ __pycache__/
 logs/
 smoke_out/
 templates_src/
+dist/
