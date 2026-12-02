@@ -243,6 +243,16 @@ def release_all_modifiers() -> None:
         _send_inputs([_make_key_input(vk, key_up=True) for vk in held], enforce_deadline=False)
 
 
+MOUSEEVENTF_MOVE = 0x0001
+
+
+def nudge_input_for_foreground() -> None:
+    """Send a zero-pixel relative mouse move (invisible) so this process counts as the
+    source of the last input event, which Windows requires for SetForegroundWindow."""
+    mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0)
+    _send_inputs([INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=mi))], enforce_deadline=False)
+
+
 def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
     user32 = _get_user32()
     map_vk = user32.MapVirtualKeyW

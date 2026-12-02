@@ -311,45 +311,22 @@ def focus_window(hwnd: int, settle_s: float = 0.12) -> WindowInfo:
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
             dsleep(0.15)
 
-        fg_hwnd = win32gui.GetForegroundWindow()
-        if fg_hwnd != hwnd:
-            cur_tid = win32api.GetCurrentThreadId()
-            fg_tid = win32process.GetWindowThreadProcessId(fg_hwnd)[0] if fg_hwnd else 0
-            target_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
-
-            attached_fg = False
-            attached_target = False
+        if win32gui.GetForegroundWindow() != hwnd:
+            # No AttachThreadInput: joining our input queue to the user's foreground app
+            # (e.g. an Electron window) disturbed that app's window state. Instead use the
+            # documented rule: a process that generated the last input event may set the
+            # foreground window. A zero-pixel relative mouse move is that event and has no
+            # visible effect.
             try:
-                if fg_tid and fg_tid != cur_tid:
-                    try:
-                        win32process.AttachThreadInput(cur_tid, fg_tid, True)
-                        attached_fg = True
-                    except Exception as exc:
-                        LOGGER.debug("AttachThreadInput(fg_tid=%s) failed: %s", fg_tid, exc)
-                if target_tid and target_tid != cur_tid and target_tid != fg_tid:
-                    try:
-                        win32process.AttachThreadInput(cur_tid, target_tid, True)
-                        attached_target = True
-                    except Exception as exc:
-                        LOGGER.debug("AttachThreadInput(target_tid=%s) failed: %s", target_tid, exc)
+                from .input import nudge_input_for_foreground
 
-                win32gui.BringWindowToTop(hwnd)
-                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-                try:
-                    win32gui.SetForegroundWindow(hwnd)
-                except Exception as exc:
-                    LOGGER.debug("SetForegroundWindow(%s) failed: %s", hwnd, exc)
-            finally:
-                if attached_target:
-                    try:
-                        win32process.AttachThreadInput(cur_tid, target_tid, False)
-                    except Exception:
-                        pass
-                if attached_fg:
-                    try:
-                        win32process.AttachThreadInput(cur_tid, fg_tid, False)
-                    except Exception:
-                        pass
+                nudge_input_for_foreground()
+            except Exception as exc:
+                LOGGER.debug("Foreground nudge failed: %s", exc)
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception as exc:
+                LOGGER.debug("SetForegroundWindow(%s) failed: %s", hwnd, exc)
 
         if settle_s > 0:
             dsleep(settle_s)
