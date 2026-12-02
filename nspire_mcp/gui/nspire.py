@@ -63,6 +63,7 @@ DEFAULT_NSPIRE_EXE = Path(
 LAUNCH_TIMEOUT_S = 60.0
 POST_LAUNCH_SETTLE_S = 4.0
 CALC_EVAL_WAIT_S = 1.0
+SCRIPT_TITLE_DIALOG = "Script Title"
 # Point inside the Calculator work area (fractions of the main window): right of the
 # Documents Toolbox, low in the page where a new page is empty. Measured at 1268x923.
 CALC_FOCUS_CLICK_REL = (0.64, 0.78)
@@ -71,12 +72,6 @@ CLIPBOARD_POLL_TIMEOUT_S = 1.5
 
 # Configurable 100%-DPI-normalised menu offsets relative to the main window client area.
 # Menu bar order: File | Edit | View | Insert | Tools | Window | Help
-MENU_BAR_Y_PX = 12
-INSERT_MENU_X_PX = 115
-MENU_DROPDOWN_TOP_PX = 24
-MENU_ITEM_HEIGHT_PX = 22
-SCRIPT_EDITOR_MENU_ROW = 13  # 1-indexed row of "Script Editor" under Insert menu
-SUBMENU_X_OFFSET_PX = 165    # Horizontal offset from Insert dropdown into Script Editor submenu
 
 # Script Editor pane click coordinates as fractions of the Script Editor window rect.
 # Editor occupies top ~70%, Console occupies bottom ~15% just above the status bar.
@@ -367,65 +362,51 @@ class NspireDriver:
     def _open_script_editor_unlocked(self, main: WindowInfo, title: str) -> WindowInfo:
         """Open Insert -> Script Editor -> Insert Script and complete the Script Title dialog.
 
-        Tries keyboard navigation first (Alt -> i -> Down x12 -> Right -> Enter), then falls
-        back to DPI-scaled client-area menu clicks, verifying by window enumeration after each.
+        Keyboard path verified live: Alt, I opens Insert with its first item selected; Up
+        wraps to the last item (Python), Up again selects Script Editor (counting Down from
+        the top is wrong because the disabled "Image..." row is skipped). Right opens the
+        submenu with "Insert Script" first; Enter opens the "Script Title" dialog.
+        The title is only pasted once that exact dialog is confirmed open.
         """
         pid = main.pid
-
-        # Attempt 1: Keyboard navigation
-        LOGGER.info("Opening Script Editor via keyboard menu navigation")
+        LOGGER.info("Opening Script Editor via Insert menu (Alt, I, Up, Up, Right, Enter)")
         focus_window(main.hwnd)
         send_key_chord("alt", after_s=0.25, expected_pid=pid)
-        send_key_chord("i", after_s=0.35, expected_pid=pid)
-        for _ in range(SCRIPT_EDITOR_MENU_ROW - 1):
-            send_key_chord("down", after_s=0.05, expected_pid=pid)
-        send_key_chord("right", after_s=0.25, expected_pid=pid)
-        send_key_chord("enter", after_s=0.65, expected_pid=pid)
+        send_key_chord("i", after_s=0.4, expected_pid=pid)
+        send_key_chord("up", after_s=0.1, expected_pid=pid)
+        send_key_chord("up", after_s=0.15, expected_pid=pid)
+        send_key_chord("right", after_s=0.3, expected_pid=pid)
+        send_key_chord("enter", after_s=0.2, expected_pid=pid)
 
-        # Complete the modal "Script Title" dialog (text field is focused by default).
-        self._paste_text_unlocked(title, select_all=True, expected_pid=pid)
-        send_key_chord("enter", after_s=0.3, expected_pid=pid)
+        def _title_dialog() -> WindowInfo | None:
+            for w in find_nspire_dialogs(pid):
+                if w.title.strip() == SCRIPT_TITLE_DIALOG:
+                    return w
+            return None
 
-        se = wait_for_window(find_script_editor_window, timeout=4.0, poll_interval=0.2)
-        if se is not None:
-            return se
+        dialog = wait_for_window(_title_dialog, timeout=4.0, poll_interval=0.15)
+        if dialog is None:
+            # Never paste blind: close whatever menu/dialog is open and report.
+            for _ in range(3):
+                send_key_chord("escape", after_s=0.15, expected_pid=pid)
+            raise NspireError(
+                "Could not open Insert -> Script Editor -> Insert Script (the 'Script Title' "
+                "dialog did not appear). Nothing was typed. Make sure no other TI-Nspire dialog "
+                "is open and the document is not read-only.",
+                screenshot_png=self._safe_capture(main),
+            )
 
-        # Clean up any open menu / stray dialog before fallback click attempt.
-        LOGGER.info("Keyboard Script Editor navigation did not open window; trying click fallback")
-        focus_window(main.hwnd)
-        send_key_chord("escape", after_s=0.15, expected_pid=pid)
-        send_key_chord("escape", after_s=0.25, expected_pid=pid)
-
-        # Attempt 2: DPI-scaled client-area click fallback
-        fresh_main = focus_window(main.hwnd)
-        c_left, c_top, _, _ = fresh_main.client_rect
-        scale = fresh_main.dpi_scale
-
-        insert_x = c_left + int(round(INSERT_MENU_X_PX * scale))
-        menubar_y = c_top + int(round(MENU_BAR_Y_PX * scale))
-        script_editor_y = c_top + int(
-            round((MENU_DROPDOWN_TOP_PX + (SCRIPT_EDITOR_MENU_ROW - 0.5) * MENU_ITEM_HEIGHT_PX) * scale)
-        )
-        submenu_x = c_left + int(round((INSERT_MENU_X_PX + SUBMENU_X_OFFSET_PX) * scale))
-
-        click_screen(insert_x, menubar_y, after_s=0.35, expected_pid=pid)
-        click_screen(insert_x, script_editor_y, after_s=0.35, expected_pid=pid)
-        click_screen(submenu_x, script_editor_y, after_s=0.65, expected_pid=pid)
-
-        # Complete the modal "Script Title" dialog.
+        focus_window(dialog.hwnd, settle_s=0.15)
         self._paste_text_unlocked(title, select_all=True, expected_pid=pid)
         send_key_chord("enter", after_s=0.3, expected_pid=pid)
 
         se = wait_for_window(find_script_editor_window, timeout=5.0, poll_interval=0.2)
-        if se is not None:
-            return se
-
-        raise NspireError(
-            "Failed to open the Script Editor window via Insert -> Script Editor -> Insert Script "
-            "(both keyboard navigation and menu click fallback failed). "
-            "Verify the main window is unobstructed and not blocked by a modal dialog.",
-            screenshot_png=self._safe_capture(fresh_main),
-        )
+        if se is None:
+            raise NspireError(
+                "The Script Title dialog was completed but no Script Editor window appeared.",
+                screenshot_png=self._safe_capture(main),
+            )
+        return se
 
     def _has_open_dialog_unlocked(self, main: WindowInfo) -> bool:
         """Return True if TI-Nspire currently shows a modal dialog or another foreground window."""
@@ -612,6 +593,15 @@ class NspireDriver:
                 )
 
             result_text = copied.strip()
+            # Math errors are stored in history as a quoted string, e.g. "Error: Variable is not defined".
+            unquoted = result_text.strip('"').strip()
+            if unquoted.lower().startswith("error:"):
+                return {
+                    "ok": False,
+                    "expression": expr,
+                    "error": unquoted,
+                    "approximate": approximate,
+                }
             if result_text.lower().startswith("error:") or result_text.lower().startswith("error "):
                 return {
                     "ok": False,
