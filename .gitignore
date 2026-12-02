@@ -1,0 +1,6 @@
+﻿.venv/
+docs/generated/
+__pycache__/
+*.pyc
+*.png
+.pytest_cache/
