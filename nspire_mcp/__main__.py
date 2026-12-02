@@ -51,8 +51,29 @@ def configure_logging(log_dir: Path | None = None) -> Path | None:
     return log_path
 
 
+_CRASH_FILE = None
+
+
+def enable_crash_tracebacks(log_dir: Path | None = None) -> None:
+    """On a native crash (access violation, heap corruption...) write every thread's Python
+    stack to logs/crash.log, so the failing call can be found."""
+    global _CRASH_FILE
+    import faulthandler
+
+    try:
+        directory = log_dir if log_dir is not None else default_log_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        _CRASH_FILE = open(directory / "crash.log", "a", encoding="utf-8")  # kept open for faulthandler
+        _CRASH_FILE.write(f"\n=== nspire-mcp pid {os.getpid()} started ===\n")
+        _CRASH_FILE.flush()
+        faulthandler.enable(file=_CRASH_FILE, all_threads=True)
+    except OSError:
+        faulthandler.enable(file=sys.stderr, all_threads=True)
+
+
 def main() -> None:
     log_path = configure_logging()
+    enable_crash_tracebacks()
     if log_path is not None:
         logging.getLogger("nspire_mcp").info("Logging to %s", log_path)
     from .server import mcp
