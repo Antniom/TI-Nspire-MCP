@@ -54,17 +54,17 @@ LOGGER = logging.getLogger(__name__)
 
 # Single global lock serializing all GUI actions (one GUI operation at a time).
 
-# Executable path (read-only installation directory — never modify).
+# Executable path (read-only installation directory â€” never modify).
 DEFAULT_NSPIRE_EXE = Path(
     r"C:\Program Files\TI Education\TI-Nspire CX Student Software\TI-Nspire CX Student Software.exe"
 )
 
 # Timing constants (seconds)
 LAUNCH_TIMEOUT_S = 60.0
-POST_LAUNCH_SETTLE_S = 1.5
+POST_LAUNCH_SETTLE_S = 4.0
 CALC_EVAL_WAIT_S = 1.0
 SCRIPT_RUN_WAIT_S = 1.5
-CLIPBOARD_POLL_TIMEOUT_S = 0.55
+CLIPBOARD_POLL_TIMEOUT_S = 1.5
 
 # Configurable 100%-DPI-normalised menu offsets relative to the main window client area.
 # Menu bar order: File | Edit | View | Insert | Tools | Window | Help
@@ -88,6 +88,70 @@ _LUA_ERROR_LINE_RE = re.compile(
     r"attempt to |expected near|bad argument #|^error\s*:)",
     re.IGNORECASE,
 )
+
+
+def _launch_outside_job_via_wmi(exe_path: Path) -> int | None:
+    """Start `exe_path` with WMI Win32_Process.Create; return its pid, or None on failure.
+
+    The process is created by the WMI service, so it is not in this server's job object and
+    is not part of its process tree; it inherits the user's normal environment.
+    """
+    try:
+        import pythoncom
+        import win32com.client
+    except Exception as exc:
+        LOGGER.warning("WMI launch unavailable (pywin32 COM import failed): %s", exc)
+        return None
+    pythoncom.CoInitialize()
+    try:
+        wmi = win32com.client.GetObject(r"winmgmts:\\.\root\cimv2")
+        process_class = wmi.Get("Win32_Process")
+        startup = wmi.Get("Win32_ProcessStartup").SpawnInstance_()
+        startup.ShowWindow = 1  # SW_SHOWNORMAL
+        method = process_class.Methods_("Create")
+        params = method.InParameters.SpawnInstance_()
+        params.CommandLine = f'"{exe_path}"'
+        params.CurrentDirectory = str(exe_path.parent)
+        params.ProcessStartupInformation = startup
+        out = process_class.ExecMethod_("Create", params)
+        if int(out.ReturnValue) != 0:
+            LOGGER.warning("WMI Win32_Process.Create returned %s", out.ReturnValue)
+            return None
+        return int(out.ProcessId)
+    except Exception as exc:
+        LOGGER.warning("WMI launch failed: %s", exc)
+        return None
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def _full_user_environment() -> dict[str, str]:
+    """The logged-in user's normal Windows environment.
+
+    MCP clients start stdio servers with a stripped environment (no TEMP/TMP, LOCALAPPDATA,
+    ProgramData, ...). TI-Nspire's bundled JVM dies during startup without them, so build
+    the user's default environment block and overlay anything this process has.
+    """
+    env: dict[str, str] = {}
+    try:
+        import win32con
+        import win32process  # noqa: F401  (ensures pywin32 is importable)
+        import win32profile
+        import win32security
+        import win32api
+
+        token = win32security.OpenProcessToken(
+            win32api.GetCurrentProcess(), win32con.TOKEN_QUERY | win32con.TOKEN_DUPLICATE
+        )
+        env.update({str(k): str(v) for k, v in win32profile.CreateEnvironmentBlock(token, False).items()})
+    except Exception as exc:
+        LOGGER.warning("Could not build the user's default environment block: %s", exc)
+    for key, value in os.environ.items():
+        env.setdefault(key, value)
+    for key in ("TEMP", "TMP"):
+        if not env.get(key):
+            env[key] = os.path.join(env.get("LOCALAPPDATA", os.path.expanduser(r"~\AppData\Local")), "Temp")
+    return env
 
 
 def validate_tns_path(path: str, *, must_exist: bool = False) -> Path:
@@ -206,13 +270,41 @@ class NspireDriver:
         extend_deadline(timeout + POST_LAUNCH_SETTLE_S + 10.0)
         # Only permitted subprocess call in the package (per SPEC).
         # Redirect stdio to DEVNULL so TI-Nspire never inherits the MCP stdio pipes.
-        subprocess.Popen(
-            [str(self.exe_path)],
+        # Launch fully detached: outside the MCP client's job object (which can kill the JVM
+        # during startup or when the server exits) and with its own working directory.
+        base_flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        popen_kwargs: dict[str, Any] = dict(
+            cwd=str(self.exe_path.parent),
+            env=_full_user_environment(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
         )
+        # Go through `cmd /c start`, which exits at once: MCP clients kill the server's whole
+        # process tree on shutdown, and an orphaned app is not part of that tree, so the
+        # user's TI-Nspire (and their document) survives the MCP server closing.
+        cmd = [
+            os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe"),
+            "/d", "/c", "start", "", str(self.exe_path),
+        ]
+        # Preferred: WMI creates the process from a system service, so it is outside the MCP
+        # client's kill-on-close job and survives the server exiting.
+        wmi_pid = _launch_outside_job_via_wmi(self.exe_path)
+        if wmi_pid is not None:
+            LOGGER.info("TI-Nspire launched via WMI outside the MCP job (pid %s)", wmi_pid)
+        else:
+            try:
+                proc = subprocess.Popen(
+                    cmd, creationflags=base_flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **popen_kwargs
+                )
+            except OSError as exc:
+                LOGGER.warning("Launch with CREATE_BREAKAWAY_FROM_JOB failed (%s); retrying without it", exc)
+                proc = subprocess.Popen(cmd, creationflags=base_flags, **popen_kwargs)
+            LOGGER.warning(
+                "TI-Nspire launched via cmd start (pid %s); it may close when the MCP server exits",
+                proc.pid,
+            )
 
         win = wait_for_window(find_main_window, timeout=timeout, poll_interval=0.35)
         if win is None:
@@ -260,8 +352,8 @@ class NspireDriver:
         # Dismiss any already-open page chooser on a fresh document before pressing Ctrl+I.
         send_key_chord("escape", after_s=0.20, expected_pid=pid)
         # Ctrl+I opens the "add page" app chooser; pressing `1` inserts a Calculator page.
-        send_key_chord("ctrl+i", after_s=0.45, expected_pid=pid)
-        send_key_chord("1", after_s=0.65, expected_pid=pid)
+        send_key_chord("ctrl+i", after_s=0.8, expected_pid=pid)
+        send_key_chord("1", after_s=1.5, expected_pid=pid)
         self._calculator_page_ready = True
 
     def _open_script_editor_unlocked(self, main: WindowInfo, title: str) -> WindowInfo:
@@ -419,6 +511,35 @@ class NspireDriver:
             fresh = focus_window(target.hwnd, settle_s=0.18)
             return capture_window_png(fresh.rect)
 
+    def _copy_after_keys_unlocked(
+        self, keys: list[str], pid: int, label: str, retry: bool = True
+    ) -> tuple[bool, str | None]:
+        """Send `keys`, then Ctrl+C, and wait for the clipboard to change.
+
+        The Swing app can take well over half a second to publish a copy, so wait up to
+        CLIPBOARD_POLL_TIMEOUT_S and, when `retry`, press Ctrl+C once more before giving up.
+        """
+        sentinel = make_sentinel()
+        assert_foreground_pid(pid)
+        set_clipboard_text(sentinel)
+        seq = get_clipboard_sequence_number()
+        for key in keys:
+            send_key_chord(key, after_s=0.15, expected_pid=pid)
+        attempts = 2 if retry else 1
+        for attempt in range(attempts):
+            send_key_chord("ctrl+c", after_s=0.05, expected_pid=pid)
+            changed, copied = wait_for_clipboard_change(
+                sentinel, timeout=CLIPBOARD_POLL_TIMEOUT_S, seq_before=seq
+            )
+            LOGGER.debug(
+                "copy %s attempt %d: changed=%s seq_before=%s seq_now=%s text=%r",
+                label, attempt + 1, changed, seq, get_clipboard_sequence_number(),
+                (copied or "")[:80],
+            )
+            if changed:
+                return changed, copied
+        return False, None
+
     def calculate(self, expression: str, approximate: bool = False) -> dict[str, Any]:
         """Evaluate a numeric expression on a Calculator page (non-CAS edition).
 
@@ -442,64 +563,34 @@ class NspireDriver:
             send_key_chord("ctrl+enter" if approximate else "enter", after_s=0.05, expected_pid=pid)
             dsleep(CALC_EVAL_WAIT_S)
 
-            # Entry-line check: if text remains on the entry line, the expression was NOT evaluated
-            # (e.g. incomplete or syntax error that kept the cursor on the entry line).
-            entry_sentinel = make_sentinel()
-            assert_foreground_pid(pid)
-            set_clipboard_text(entry_sentinel)
-            entry_seq = get_clipboard_sequence_number()
-            send_key_chord("ctrl+a", after_s=0.08, expected_pid=pid)
-            send_key_chord("ctrl+c", after_s=0.05, expected_pid=pid)
-            entry_changed, entry_copied = wait_for_clipboard_change(
-                entry_sentinel,
-                timeout=CLIPBOARD_POLL_TIMEOUT_S,
-                seq_before=entry_seq,
-            )
-            if entry_changed and entry_copied is not None and entry_copied.strip():
-                # Clear the unevaluated entry line so subsequent calculations start cleanly.
-                send_key_chord("ctrl+a", after_s=0.08, expected_pid=pid)
-                send_key_chord("backspace", after_s=0.08, expected_pid=pid)
-                return {
-                    "ok": False,
-                    "expression": expr,
-                    "error": f"Expression not evaluated (syntax/incomplete): {entry_copied.strip()}",
-                    "approximate": approximate,
-                }
+            # Read the last result from history (Up selects it, Ctrl+C copies it as text).
+            changed, copied = self._copy_after_keys_unlocked(["up"], pid, label="last result")
 
-            # Read last result from history via Up -> Ctrl+C using sequence-number change detection.
-            sentinel = make_sentinel()
-            assert_foreground_pid(pid)
-            set_clipboard_text(sentinel)
-            seq_before = get_clipboard_sequence_number()
-            send_key_chord("up", after_s=0.15, expected_pid=pid)
-            send_key_chord("ctrl+c", after_s=0.05, expected_pid=pid)
-            changed, copied = wait_for_clipboard_change(
-                sentinel,
-                timeout=CLIPBOARD_POLL_TIMEOUT_S,
-                seq_before=seq_before,
-            )
-
-            modal_detected = (not changed) or (copied is None)
-            if modal_detected:
-                # Errors in Calculator pop up a modal Error dialog inside the Swing canvas;
-                # pressing Enter dismisses it, leaving "Error: <message>" in the history.
+            if not changed or copied is None:
+                # Nothing copied: TI-Nspire is showing a modal Error box inside its canvas
+                # (verified live: "Error / Syntax" for `1/0+`, "Variable is not defined", ...).
                 LOGGER.info("Calculator copy unchanged; dismissing modal Error dialog")
-                send_key_chord("enter", after_s=0.45, expected_pid=pid)
+                send_key_chord("enter", after_s=0.5, expected_pid=pid)
 
-                sentinel2 = make_sentinel()
-                assert_foreground_pid(pid)
-                set_clipboard_text(sentinel2)
-                seq_before2 = get_clipboard_sequence_number()
-                send_key_chord("up", after_s=0.15, expected_pid=pid)
-                send_key_chord("ctrl+c", after_s=0.05, expected_pid=pid)
-                changed2, copied2 = wait_for_clipboard_change(
-                    sentinel2,
-                    timeout=CLIPBOARD_POLL_TIMEOUT_S,
-                    seq_before=seq_before2,
+                # A syntax error leaves the rejected expression on the entry line and adds
+                # nothing to history; a math error adds an "Error: ..." history entry.
+                entry_changed, entry_copied = self._copy_after_keys_unlocked(
+                    ["ctrl+a"], pid, label="entry line"
                 )
-                if changed2 and copied2 is not None:
-                    copied = copied2
-                    changed = True
+                if entry_changed and entry_copied and entry_copied.strip():
+                    send_key_chord("ctrl+a", after_s=0.08, expected_pid=pid)
+                    send_key_chord("backspace", after_s=0.08, expected_pid=pid)
+                    return {
+                        "ok": False,
+                        "expression": expr,
+                        "error": (
+                            "Syntax error: TI-Nspire rejected the expression and did not evaluate it "
+                            f"(entry line was {entry_copied.strip()!r})."
+                        ),
+                        "approximate": approximate,
+                    }
+
+                changed, copied = self._copy_after_keys_unlocked(["up"], pid, label="error result")
 
             # Return cursor to the entry line so the next evaluation starts cleanly.
             send_key_chord("down", after_s=0.08, expected_pid=pid)

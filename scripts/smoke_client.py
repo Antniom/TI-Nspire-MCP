@@ -42,7 +42,7 @@ async def main(gui: bool):
             print("\n== syntax\n", show(res))
             if gui:
                 print("\n== status\n", show(await s.call_tool("nspire_status", {})))
-                for e, a in [("sqrt(2)*3+1/7", False), ("sqrt(2)*3+1/7", True), ("1/0+", False), ("5", False), ("2^10", False)]:
+                for e, a in [("sqrt(2)*3+1/7", False), ("sqrt(2)*3+1/7", True), ("1/0+", False), ("5", False), ("2^10", False), ("qq*2", False), ("7*6", False)]:
                     res = await s.call_tool("nspire_calculate", {"expression": e, "approximate": a})
                     print(f"\n== calc {e} approx={a}\n", show(res))
                 code = (

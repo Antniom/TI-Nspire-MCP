@@ -36,6 +36,9 @@ CONSENT_MB_FLAGS = (
 )
 
 IDYES = 6
+
+# Pause after "Yes" so Windows finishes restoring the previous foreground window.
+CONSENT_SETTLE_S = 1.0
 IDNO = 7
 
 CONSENT_ENV_VAR = "NSPIRE_MCP_GUI_CONSENT"
@@ -126,6 +129,10 @@ class GuiConsentGate:
                 self._granted = True
                 self._refused_until = None
                 LOGGER.info("User granted GUI control consent for this server process.")
+                if self._message_box is None:
+                    # When the box closes Windows re-activates the previously active window a
+                    # moment later; wait for that so it doesn't steal focus mid-action.
+                    time.sleep(CONSENT_SETTLE_S)
                 return
 
             self._refused_until = self._clock() + self._cooldown_s

@@ -124,11 +124,11 @@ def gui_action(name: str, timeout_s: float | None = None) -> Iterator[None]:
     LOGGER.info("GUI action start: %s (limit %.1fs)", name, limit)
     try:
         yield
-    except ActionTimeoutError:
-        outcome = "timeout"
+    except ActionTimeoutError as exc:
+        outcome = f"timeout: {exc}"
         raise
     except BaseException as exc:
-        outcome = f"error: {type(exc).__name__}"
+        outcome = f"error: {type(exc).__name__}: {str(exc)[:200]}"
         raise
     finally:
         _local.deadline = None
