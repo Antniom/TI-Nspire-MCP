@@ -7,7 +7,10 @@ simulated character keystrokes break on non-US keyboard layouts (e.g. Portuguese
 from __future__ import annotations
 
 from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
 import logging
+import sys
 import time
 import uuid
 from typing import Iterator
@@ -78,17 +81,45 @@ def make_sentinel() -> str:
     return f"__NSPIRE_MCP_SENTINEL_{uuid.uuid4().hex}__"
 
 
+def get_clipboard_sequence_number() -> int:
+    """Return the Win32 clipboard sequence number without opening/locking the clipboard."""
+    if sys.platform != "win32":
+        return 0
+    user32 = ctypes.windll.user32
+    fn = user32.GetClipboardSequenceNumber
+    fn.argtypes = []
+    fn.restype = wintypes.DWORD
+    return int(fn())
+
+
 def wait_for_clipboard_change(
     sentinel: str,
     timeout: float = 0.5,
     poll_interval: float = 0.04,
+    seq_before: int | None = None,
 ) -> tuple[bool, str | None]:
-    """Poll the clipboard until its text differs from `sentinel` or `timeout` expires.
+    """Poll the clipboard until it changes from `sentinel` or `timeout` expires.
+
+    When `seq_before` is provided (from `get_clipboard_sequence_number()`), polls
+    `GetClipboardSequenceNumber()` without locking the clipboard and only reads
+    clipboard text after the sequence number advances.
 
     Returns:
         `(changed, text)` where `changed` is True iff a new value different from `sentinel` was read.
     """
     deadline = time.monotonic() + timeout
+    if seq_before is not None and seq_before != 0:
+        while True:
+            seq_now = get_clipboard_sequence_number()
+            if seq_now != seq_before:
+                current = get_clipboard_text(retries=3, delay=0.02)
+                if current != sentinel:
+                    return True, current
+                seq_before = seq_now
+            if time.monotonic() >= deadline:
+                return False, None
+            time.sleep(poll_interval)
+
     while True:
         current = get_clipboard_text(retries=3, delay=0.02)
         if current is not None and current != sentinel:

@@ -84,3 +84,30 @@ end
 """
     warnings = scan_lua51_warnings(code)
     assert warnings == []
+
+
+def test_lua51_scanner_handles_crlf_and_cr_line_endings() -> None:
+    # Escaped CRLF newline inside a short string must stay masked and not leak `//` or shift lines.
+    safe_crlf = 'local s = "line1 \\\r\nline2 // & | ~ << >> goto"\r\nlocal x = 1\r\n'
+    res_safe = check_lua_syntax(safe_crlf)
+    assert res_safe["ok"] is True
+    assert res_safe["warnings"] == []
+
+    # Real Lua 5.3+ operator after CRLF string/comment must report the exact line number.
+    bad_crlf = (
+        "-- comment // ignored\r\n"
+        'local s = "a \\\r\n'
+        'b // still string"\r\n'
+        "local q = 10 // 3\r\n"
+    )
+    warnings_crlf = scan_lua51_warnings(bad_crlf)
+    assert len(warnings_crlf) == 1
+    assert warnings_crlf[0].startswith("line 4:")
+    assert "//" in warnings_crlf[0]
+
+    # Standalone CR line comment must end at CR and not swallow the next line.
+    bad_cr = "-- comment\rlocal q = 10 // 3"
+    warnings_cr = scan_lua51_warnings(bad_cr)
+    assert len(warnings_cr) == 1
+    assert warnings_cr[0].startswith("line 2:")
+    assert "//" in warnings_cr[0]

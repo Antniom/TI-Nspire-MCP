@@ -19,6 +19,7 @@ LOGGER = logging.getLogger(__name__)
 
 MAIN_WINDOW_CLASS = "SunAwtFrame"
 DIALOG_WINDOW_CLASS = "SunAwtDialog"
+DIALOG_WINDOW_CLASSES = frozenset({DIALOG_WINDOW_CLASS, "#32770"})
 MAIN_TITLE_SUBSTRING = "TI-Nspire"
 SCRIPT_EDITOR_TITLE = "Script Editor"
 
@@ -131,7 +132,10 @@ def get_window_dpi(hwnd: int) -> int:
         pass
     try:
         user32 = ctypes.windll.user32
-        dpi = int(user32.GetDpiForSystem())
+        get_sys_dpi = user32.GetDpiForSystem
+        get_sys_dpi.argtypes = []
+        get_sys_dpi.restype = wintypes.UINT
+        dpi = int(get_sys_dpi())
         if dpi > 0:
             return dpi
     except Exception:
@@ -145,7 +149,10 @@ def get_system_dpi_scale() -> float:
     if sys.platform != "win32":
         return 1.0
     try:
-        dpi = int(ctypes.windll.user32.GetDpiForSystem())
+        get_sys_dpi = ctypes.windll.user32.GetDpiForSystem
+        get_sys_dpi.argtypes = []
+        get_sys_dpi.restype = wintypes.UINT
+        dpi = int(get_sys_dpi())
         if dpi > 0:
             return dpi / 96.0
     except Exception:
@@ -233,7 +240,7 @@ def find_script_editor_window() -> WindowInfo | None:
 
 
 def find_nspire_dialogs(pid: int | None = None) -> list[WindowInfo]:
-    """Find visible Swing dialog windows (`SunAwtDialog`) belonging to TI-Nspire."""
+    """Find visible Swing or native dialog windows belonging to TI-Nspire."""
     if pid is None:
         main = find_main_window()
         if main is None:
@@ -242,7 +249,7 @@ def find_nspire_dialogs(pid: int | None = None) -> list[WindowInfo]:
 
     dialogs: list[WindowInfo] = []
     for win in enumerate_visible_windows():
-        if win.pid == pid and win.class_name == DIALOG_WINDOW_CLASS:
+        if win.pid == pid and win.class_name in DIALOG_WINDOW_CLASSES:
             dialogs.append(win)
     return dialogs
 
@@ -281,11 +288,17 @@ def focus_window(hwnd: int, settle_s: float = 0.12) -> WindowInfo:
         attached_target = False
         try:
             if fg_tid and fg_tid != cur_tid:
-                win32process.AttachThreadInput(cur_tid, fg_tid, True)
-                attached_fg = True
+                try:
+                    win32process.AttachThreadInput(cur_tid, fg_tid, True)
+                    attached_fg = True
+                except Exception as exc:
+                    LOGGER.debug("AttachThreadInput(fg_tid=%s) failed: %s", fg_tid, exc)
             if target_tid and target_tid != cur_tid and target_tid != fg_tid:
-                win32process.AttachThreadInput(cur_tid, target_tid, True)
-                attached_target = True
+                try:
+                    win32process.AttachThreadInput(cur_tid, target_tid, True)
+                    attached_target = True
+                except Exception as exc:
+                    LOGGER.debug("AttachThreadInput(target_tid=%s) failed: %s", target_tid, exc)
 
             win32gui.BringWindowToTop(hwnd)
             win32gui.ShowWindow(hwnd, win32con.SW_SHOW)

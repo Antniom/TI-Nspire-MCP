@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 
 from nspire_mcp.docs_index import DocsIndex
-from nspire_mcp.gui.input import parse_key_chord
+from nspire_mcp.gui.input import compute_window_click_coords, parse_key_chord
 from nspire_mcp.gui.nspire import detect_lua_console_error, diff_console, validate_tns_path
+from nspire_mcp.gui.win import WindowInfo
 from nspire_mcp.server import create_server
 
 
@@ -138,9 +139,27 @@ def test_key_chord_validation_rejects_arbitrary_text() -> None:
     assert parse_key_chord("1") == ([], ord("1"))
     assert parse_key_chord("ctrl+shift+s")[1] == ord("S")
 
-    for bad in ("", "hello", "=", "a+b", "ctrl+", "ç", "3+4"):
+    for bad in ("", "hello", "=", "a+b", "ctrl+", "ctrl+ctrl", "ç", "3+4"):
         with pytest.raises(ValueError):
             parse_key_chord(bad)
+
+
+def test_compute_window_click_coords_bounds_and_clamping() -> None:
+    win = WindowInfo(
+        hwnd=1,
+        title="TI-Nspire",
+        class_name="SunAwtFrame",
+        pid=1234,
+        rect=(100, 200, 500, 400),
+        client_rect=(100, 200, 500, 400),
+        dpi=96,
+    )
+    assert compute_window_click_coords(win, 0.0, 0.0, relative=True) == (100, 200)
+    assert compute_window_click_coords(win, 1.0, 1.0, relative=True) == (499, 399)
+    assert compute_window_click_coords(win, 400, 200, relative=False) == (499, 399)
+
+    with pytest.raises(ValueError):
+        compute_window_click_coords(win, float("nan"), 10, relative=False)
 
 
 def test_console_diff_and_error_detection() -> None:
@@ -149,7 +168,22 @@ def test_console_diff_and_error_detection() -> None:
     diff = diff_console(before, after)
     assert diff == "hello world\n2: ')' expected near '20'"
     assert detect_lua_console_error(diff) == "2: ')' expected near '20'"
+    assert detect_lua_console_error("1: boom") == "1: boom"
     assert detect_lua_console_error("hello world\nvalue = 42") is None
+
+
+def test_diff_console_suffix_prefix_overlap_scrollback() -> None:
+    # Old lines dropped from the top when console scrollback rolls over.
+    before = "1: old error\nok 1\nok 2\nok 3"
+    after = "ok 2\nok 3\nok 4\nok 5"
+    diff = diff_console(before, after)
+    assert diff == "ok 4\nok 5"
+    assert detect_lua_console_error(diff) is None
+
+    # Scrollback rollover with repeated leading lines still finds the longer suffix/prefix overlap.
+    before_rep = "ok\nok\nold"
+    after_rep = "ok\nold\nnew"
+    assert diff_console(before_rep, after_rep) == "new"
 
 
 def test_validate_tns_path(tmp_path: Path) -> None:

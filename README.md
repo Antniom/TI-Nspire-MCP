@@ -82,7 +82,7 @@ claude mcp add nspire -- C:\Users\anton\Desktop\NSpire\.venv\Scripts\python.exe 
 | `nspire_status()` | Reports running state, main & Script Editor window titles/rects, open dialogs, and DPI scale (does not launch). |
 | `nspire_screenshot(window="main")` | Window-only PNG screenshot of `"main"` or `"script_editor"`. |
 | `nspire_calculate(expression, approximate=False)` | Evaluates a numeric expression on a Calculator page (exact Enter or approximate Ctrl+Enter) and reads back the result. |
-| `nspire_run_lua_script(code, title="mcp_script", new_page=False, skip_syntax_check=False)` | Checks syntax, opens or reuses Script Editor, replaces code, runs `Ctrl+S` ("Set Script"), diffs console output, detects errors, and returns JSON + main-window screenshot. |
+| `nspire_run_lua_script(code, title="mcp_script", new_page=False, skip_syntax_check=False)` | Checks syntax, opens or reuses Script Editor, replaces code, runs `Ctrl+S` ("Set Script"), focuses the script page (`File -> Focus Script`), diffs console output, detects errors, and returns JSON + main-window screenshot. |
 | `nspire_get_console()` | Reads the full accumulated Script Editor Console text. |
 | `nspire_send_keys(keys, window="main")` | Low-level escape hatch sending validated named keys / single ASCII letter & digit chords (rejects arbitrary text). |
 | `nspire_paste_text(text, window="main")` | Pastes Unicode text via clipboard (`CF_UNICODETEXT` + `Ctrl+V`), preserving and restoring prior clipboard text. |
@@ -103,6 +103,7 @@ Non-GUI unit tests (docs index, Lua syntax/5.1 warnings, MCP server tool/resourc
 
 - **Windows only**: Uses Win32 APIs (`pywin32` + `ctypes` `SendInput`), HiDPI Per-Monitor v2 awareness, clipboard `CF_UNICODETEXT`, and `mss`.
 - **Non-CAS edition**: TI-Nspire CX Student Software (non-CAS) is numeric only; symbolic algebra such as `factor(x^2-5x+6)` fails with `Error: Variable is not defined`.
+- **Console error detection heuristic**: TI-Nspire prints Lua errors (including user `error("boom")`) in the Script Editor Console as `<line>: <message>` (e.g. `1: boom`), so `nspire_run_lua_script` treats new console lines starting with `N:` (digits followed by `:`) as errors. Avoid `print()` lines beginning with `N:` if you do not want them flagged as errors.
 - **Desktop focus & serialization**: Because Java Swing exposes no UI Automation tree inside the canvas, GUI tools bring TI-Nspire windows to the foreground, steal focus briefly, and are serialized behind a single global `threading.Lock` (one GUI action at a time).
 - **Keyboard layout safety**: Never simulates character typing; all text entry goes through the Unicode clipboard + `Ctrl+V` (saving and restoring previous clipboard text).
 - **Lua 5.1 vs 5.4**: `lupa` embeds Lua 5.4 while TI-Nspire runs Lua 5.1; `lua_check_syntax` adds a warning scan for Lua 5.2–5.4 operators and APIs.

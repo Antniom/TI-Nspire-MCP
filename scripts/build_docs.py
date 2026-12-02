@@ -49,7 +49,7 @@ PDF_SOURCES: dict[str, tuple[str, str]] = {
 }
 
 _CHAPTER_PREFIX_RE = re.compile(r"^(?:chapter|appendix|section)\s+[a-z0-9]+[\s.:—–-]*", re.IGNORECASE)
-_NUM_PREFIX_RE = re.compile(r"^\d+(?:\.\d+)*[\s.:—–-]*")
+_NUM_PREFIX_RE = re.compile(r"^\d+(?:\.\d+)*[\s.:—–-]+")
 _NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
 _WS_RE = re.compile(r"\s+")
 
@@ -245,7 +245,7 @@ def _split_by_toc(doc_name: str, toc: list[list[Any]], pages: list[str], seen_id
         else:
             # Entry starts on `start_page` and ends before `next_page`.
             first_page_text = pages[start_page - 1]
-            if prev_entry is not None and prev_entry["page"] == start_page:
+            if prev_entry is not None:
                 cur_offset = _find_heading_offset(first_page_text, entry["title"], 0)
                 if cur_offset is not None:
                     first_page_text = first_page_text[cur_offset:].strip()
@@ -346,9 +346,13 @@ def _ensure_pdf(
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) nspire-mcp/0.1"},
     )
     tmp_path = dest_path.with_suffix(".pdf.tmp")
-    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as out:
-        shutil.copyfileobj(resp, out)
-    os.replace(tmp_path, dest_path)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as out:
+            shutil.copyfileobj(resp, out)
+        os.replace(tmp_path, dest_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return dest_path
 
 
@@ -387,9 +391,13 @@ def build_docs(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = output_path.with_suffix(".json.tmp")
-    with open(tmp_out, "w", encoding="utf-8") as fh:
-        json.dump(all_sections, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp_out, output_path)
+    try:
+        with open(tmp_out, "w", encoding="utf-8") as fh:
+            json.dump(all_sections, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp_out, output_path)
+    except BaseException:
+        tmp_out.unlink(missing_ok=True)
+        raise
     LOGGER.info("Wrote %d total section(s) to %s", len(all_sections), output_path)
     return all_sections
 

@@ -72,8 +72,10 @@ def _match_long_bracket(code: str, pos: int) -> int | None:
 def _strip_lua_strings_and_comments(code: str) -> str:
     """Replace Lua comments and string literals with spaces while preserving newlines.
 
-    Preserving newlines keeps line numbers exact for compatibility warnings.
+    Normalizes CRLF/CR to LF first so escaped newlines (`\\\\\\r\\n`) and CR-only line
+    endings cannot split strings/comments or shift compatibility warning line numbers.
     """
+    code = code.replace("\r\n", "\n").replace("\r", "\n")
     out: list[str] = []
     i = 0
     n = len(code)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from typing import Any, Literal
 
 try:
@@ -25,21 +26,24 @@ LOGGER = logging.getLogger(__name__)
 
 WindowTarget = Literal["main", "script_editor"]
 
+_DOCS_LOCK = threading.Lock()
 _DOCS_INDEX: DocsIndex | None = None
 
 
 def get_docs_index() -> DocsIndex:
     """Return the process-wide `DocsIndex` singleton."""
     global _DOCS_INDEX
-    if _DOCS_INDEX is None:
-        _DOCS_INDEX = DocsIndex()
-    return _DOCS_INDEX
+    with _DOCS_LOCK:
+        if _DOCS_INDEX is None:
+            _DOCS_INDEX = DocsIndex()
+        return _DOCS_INDEX
 
 
 def set_docs_index(index: DocsIndex | None) -> None:
     """Override the `DocsIndex` instance (useful for testing)."""
     global _DOCS_INDEX
-    _DOCS_INDEX = index
+    with _DOCS_LOCK:
+        _DOCS_INDEX = index
 
 
 def _error_result(message: str, screenshot_png: bytes | None = None) -> CallToolResult:

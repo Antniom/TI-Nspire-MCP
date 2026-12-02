@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ MISSING_DOCS_MESSAGE = (
 
 _TOKEN_SPLIT_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 _COMPOUND_IDENT_RE = re.compile(r"[a-z_][a-z0-9_]*(?:[:.][a-z_][a-z0-9_]*)+", re.IGNORECASE)
-_LEADING_NUM_RE = re.compile(r"^(?:chapter\s+[a-z0-9]+|\d+(?:\.\d+)*)[\s.:—–-]*", re.IGNORECASE)
+_LEADING_NUM_RE = re.compile(r"^(?:chapter\s+[a-z0-9]+|\d+(?:\.\d+)*)[\s.:—–-]+", re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
 
 
@@ -116,7 +117,8 @@ class DocsIndex:
         self._by_id: dict[str, dict[str, Any]] = {}
         self._by_id_lower: dict[str, dict[str, Any]] = {}
         self._loaded: bool = False
-        self._loaded_mtime: float | None = None
+        self._loaded_stamp: tuple[int, int] | None = None
+        self._lock = threading.RLock()
 
         # BM25 structures (built on load).
         self._doc_tfs: list[collections.Counter[str]] = []
@@ -126,38 +128,51 @@ class DocsIndex:
 
         self._try_load()
 
+    def _clear_index(self) -> None:
+        self._sections = []
+        self._by_id = {}
+        self._by_id_lower = {}
+        self._doc_tfs = []
+        self._doc_lens = []
+        self._avg_dl = 1.0
+        self._idf = {}
+        self._loaded = False
+        self._loaded_stamp = None
+
     def _try_load(self) -> bool:
         """Load or reload `sections.json` if present on disk."""
-        if not self.sections_path.is_file():
-            self._loaded = False
-            return False
+        with self._lock:
+            if not self.sections_path.is_file():
+                self._clear_index()
+                return False
 
-        try:
-            mtime = self.sections_path.stat().st_mtime
-        except OSError:
-            return self._loaded
+            try:
+                st = self.sections_path.stat()
+                stamp = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                return self._loaded
 
-        if self._loaded and self._loaded_mtime == mtime:
+            if self._loaded and self._loaded_stamp == stamp:
+                return True
+
+            try:
+                with open(self.sections_path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except Exception as exc:
+                LOGGER.error("Failed to read docs index %s: %s", self.sections_path, exc)
+                self._clear_index()
+                return False
+
+            if not isinstance(data, list):
+                LOGGER.error("Invalid docs index format in %s (expected JSON list)", self.sections_path)
+                self._clear_index()
+                return False
+
+            self._build_index(data)
+            self._loaded = True
+            self._loaded_stamp = stamp
+            LOGGER.info("Loaded %d Lua API doc sections from %s", len(self._sections), self.sections_path)
             return True
-
-        try:
-            with open(self.sections_path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except Exception as exc:
-            LOGGER.error("Failed to read docs index %s: %s", self.sections_path, exc)
-            self._loaded = False
-            return False
-
-        if not isinstance(data, list):
-            LOGGER.error("Invalid docs index format in %s (expected JSON list)", self.sections_path)
-            self._loaded = False
-            return False
-
-        self._build_index(data)
-        self._loaded = True
-        self._loaded_mtime = mtime
-        LOGGER.info("Loaded %d Lua API doc sections from %s", len(self._sections), self.sections_path)
-        return True
 
     def _build_index(self, sections: list[dict[str, Any]]) -> None:
         self._sections = sections
@@ -215,8 +230,14 @@ class DocsIndex:
 
     def search(self, query: str, limit: int = 8) -> list[dict[str, Any]]:
         """Search sections with BM25 over title(x3)+path+text plus exact-substring boosts."""
-        if not self._try_load():
-            return []
+        with self._lock:
+            if not self._try_load():
+                return []
+            sections = list(self._sections)
+            doc_tfs = list(self._doc_tfs)
+            doc_lens = list(self._doc_lens)
+            avg_dl = self._avg_dl
+            idf_map = dict(self._idf)
 
         raw_query = _WS_RE.sub(" ", query).strip()
         if not raw_query:
@@ -236,17 +257,17 @@ class DocsIndex:
         b = 0.75
         scored: list[tuple[float, int, dict[str, Any]]] = []
 
-        for idx, sec in enumerate(self._sections):
-            tf = self._doc_tfs[idx]
-            dl = self._doc_lens[idx]
+        for idx, sec in enumerate(sections):
+            tf = doc_tfs[idx]
+            dl = doc_lens[idx]
             score = 0.0
 
             for term in unique_q_tokens:
                 freq = tf.get(term, 0)
                 if freq <= 0:
                     continue
-                idf = self._idf.get(term, 0.0)
-                denom = freq + k1 * (1.0 - b + b * (dl / self._avg_dl))
+                idf = idf_map.get(term, 0.0)
+                denom = freq + k1 * (1.0 - b + b * (dl / avg_dl))
                 score += idf * (freq * (k1 + 1.0)) / denom
 
             title = str(sec.get("title", ""))
@@ -301,13 +322,14 @@ class DocsIndex:
 
     def get_section(self, section_id: str, max_chars: int = 20000) -> dict[str, Any] | None:
         """Retrieve a full section by its slug id, optionally truncating text at `max_chars`."""
-        if not self._try_load():
-            return None
+        with self._lock:
+            if not self._try_load():
+                return None
 
-        key = section_id.strip()
-        sec = self._by_id.get(key) or self._by_id_lower.get(key.lower())
-        if sec is None:
-            return None
+            key = section_id.strip()
+            sec = self._by_id.get(key) or self._by_id_lower.get(key.lower())
+            if sec is None:
+                return None
 
         max_chars = max(1, int(max_chars))
         full_text = str(sec.get("text", ""))
@@ -328,12 +350,14 @@ class DocsIndex:
 
     def list_sections(self, prefix: str = "") -> list[dict[str, str]]:
         """List table-of-contents entries `{id, title}`, optionally filtered by id prefix."""
-        if not self._try_load():
-            return []
+        with self._lock:
+            if not self._try_load():
+                return []
+            sections = list(self._sections)
 
         pref = prefix.strip().lower()
         out: list[dict[str, str]] = []
-        for sec in self._sections:
+        for sec in sections:
             sec_id = str(sec.get("id", ""))
             if not pref or sec_id.lower().startswith(pref):
                 out.append({"id": sec_id, "title": str(sec.get("title", ""))})

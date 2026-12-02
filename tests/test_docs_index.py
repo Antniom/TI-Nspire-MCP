@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 
-from nspire_mcp.docs_index import MISSING_DOCS_MESSAGE, DocsIndex, tokenize
+from nspire_mcp.docs_index import MISSING_DOCS_MESSAGE, DocsIndex, _strip_section_number, tokenize
 
 
 SAMPLE_SECTIONS = [
@@ -186,3 +187,26 @@ def test_missing_sections_file_handled_gracefully(tmp_path: Path) -> None:
     assert idx.list_sections() == []
     assert "build_docs.py" in idx.format_toc()
     assert idx.missing_message() == MISSING_DOCS_MESSAGE
+
+
+def test_build_docs_slug_preserves_2d_editor_library() -> None:
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "build_docs.py"
+    spec = importlib.util.spec_from_file_location("build_docs_under_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert (
+        mod.make_section_slug("api", ["2D Editor Library", "3.16 setExpression"], set())
+        == "api/2d-editor-library/setexpression"
+    )
+    assert (
+        mod.make_section_slug("api", ["Chapter 3 2D Editor Library", "3.16 setExpression"], set())
+        == "api/2d-editor-library/setexpression"
+    )
+    assert (
+        mod.make_section_slug("api", ["3. 2D Editor Library", "3.16 setExpression"], set())
+        == "api/2d-editor-library/setexpression"
+    )
+    assert _strip_section_number("2D Editor Library") == "2D Editor Library"
+    assert _strip_section_number("3.16 setExpression") == "setExpression"

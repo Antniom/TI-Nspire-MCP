@@ -10,11 +10,21 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import logging
+import math
 import time
 
 from .win import WindowInfo, ensure_dpi_aware
 
 LOGGER = logging.getLogger(__name__)
+
+_USER32: ctypes.WinDLL | None = None
+
+
+def _get_user32() -> ctypes.WinDLL:
+    global _USER32
+    if _USER32 is None:
+        _USER32 = ctypes.WinDLL("user32", use_last_error=True)
+    return _USER32
 
 # SendInput constants
 INPUT_MOUSE = 0
@@ -184,11 +194,13 @@ def parse_key_chord(chord: str) -> tuple[list[int], int]:
             modifiers.append(vk)
 
     main_vk = _token_to_vk(parts[-1])
+    if main_vk in modifiers:
+        raise ValueError(f"Duplicate modifier {parts[-1]!r} in chord {chord!r}.")
     return modifiers, main_vk
 
 
 def _send_inputs(inputs: list[INPUT]) -> None:
-    user32 = ctypes.windll.user32
+    user32 = _get_user32()
     send_input = user32.SendInput
     send_input.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     send_input.restype = wintypes.UINT
@@ -201,7 +213,7 @@ def _send_inputs(inputs: list[INPUT]) -> None:
 
 
 def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
-    user32 = ctypes.windll.user32
+    user32 = _get_user32()
     map_vk = user32.MapVirtualKeyW
     map_vk.argtypes = [wintypes.UINT, wintypes.UINT]
     map_vk.restype = wintypes.UINT
@@ -223,14 +235,15 @@ def send_key_chord(chord: str, hold_s: float = 0.02, after_s: float = 0.06) -> N
 
     down_events = [_make_key_input(vk, key_up=False) for vk in modifiers]
     down_events.append(_make_key_input(main_vk, key_up=False))
-    _send_inputs(down_events)
-
-    if hold_s > 0:
-        time.sleep(hold_s)
-
     up_events = [_make_key_input(main_vk, key_up=True)]
     up_events.extend(_make_key_input(vk, key_up=True) for vk in reversed(modifiers))
-    _send_inputs(up_events)
+
+    _send_inputs(down_events)
+    try:
+        if hold_s > 0:
+            time.sleep(hold_s)
+    finally:
+        _send_inputs(up_events)
 
     if after_s > 0:
         time.sleep(after_s)
@@ -250,14 +263,14 @@ def send_keys(chords: list[str], delay_s: float = 0.06) -> None:
 def click_screen(x: int, y: int, after_s: float = 0.1) -> tuple[int, int]:
     """Move cursor to physical screen pixel `(x, y)` and left-click via SendInput."""
     ensure_dpi_aware()
-    user32 = ctypes.windll.user32
+    user32 = _get_user32()
     set_pos = user32.SetCursorPos
     set_pos.argtypes = [ctypes.c_int, ctypes.c_int]
     set_pos.restype = wintypes.BOOL
 
     ix, iy = int(round(x)), int(round(y))
     if not set_pos(ix, iy):
-        raise RuntimeError(f"SetCursorPos({ix}, {iy}) failed.")
+        raise RuntimeError(f"SetCursorPos({ix}, {iy}) failed (last_error={ctypes.get_last_error()}).")
     time.sleep(0.02)
 
     down = INPUT(
@@ -269,8 +282,10 @@ def click_screen(x: int, y: int, after_s: float = 0.1) -> tuple[int, int]:
         union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTUP, 0, 0)),
     )
     _send_inputs([down])
-    time.sleep(0.025)
-    _send_inputs([up])
+    try:
+        time.sleep(0.025)
+    finally:
+        _send_inputs([up])
     if after_s > 0:
         time.sleep(after_s)
     return ix, iy
@@ -289,6 +304,9 @@ def compute_window_click_coords(
         x, y: If `relative=True`, fractions in `[0.0, 1.0]` of `win.rect`.
               If `relative=False`, pixel offsets from `win.rect` top-left (matching screenshot space).
     """
+    if not (math.isfinite(x) and math.isfinite(y)):
+        raise ValueError(f"Click coordinates must be finite numbers, got ({x}, {y}).")
+
     left, top, right, bottom = win.rect
     width = right - left
     height = bottom - top
@@ -298,15 +316,15 @@ def compute_window_click_coords(
     if relative:
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
             raise ValueError(f"Relative click coordinates must be within [0.0, 1.0], got ({x}, {y}).")
-        sx = left + int(round(x * width))
-        sy = top + int(round(y * height))
+        sx = min(right - 1, left + int(round(x * (width - 1))))
+        sy = min(bottom - 1, top + int(round(y * (height - 1))))
     else:
         if x < 0 or y < 0 or x > width or y > height:
             raise ValueError(
                 f"Pixel click coordinates ({x}, {y}) out of window bounds ({width}x{height})."
             )
-        sx = left + int(round(x))
-        sy = top + int(round(y))
+        sx = min(right - 1, left + int(round(x)))
+        sy = min(bottom - 1, top + int(round(y)))
     return sx, sy
 
 

@@ -21,6 +21,7 @@ from typing import Any, Literal
 from ..lua_tools import check_lua_syntax
 from .capture import capture_window_png
 from .clipboard import (
+    get_clipboard_sequence_number,
     make_sentinel,
     preserve_clipboard,
     set_clipboard_text,
@@ -124,6 +125,19 @@ def diff_console(before: str, after: str) -> str:
     while common < limit and before_lines[common] == after_lines[common]:
         common += 1
 
+    if common == len(before_lines):
+        return "\n".join(after_lines[common:]).strip("\n")
+
+    # Suffix/prefix overlap: handles scrollback truncation when old lines drop from the top.
+    best_overlap = 0
+    for overlap in range(limit, 0, -1):
+        if before_lines[-overlap:] == after_lines[:overlap]:
+            best_overlap = overlap
+            break
+
+    if best_overlap > 0 and best_overlap >= common:
+        return "\n".join(after_lines[best_overlap:]).strip("\n")
+
     if common > 0:
         return "\n".join(after_lines[common:]).strip("\n")
 
@@ -189,7 +203,14 @@ class NspireDriver:
 
         LOGGER.info("Launching TI-Nspire CX Student Software: %s", self.exe_path)
         # Only permitted subprocess call in the package (per SPEC).
-        subprocess.Popen([str(self.exe_path)], close_fds=True)
+        # Redirect stdio to DEVNULL so TI-Nspire never inherits the MCP stdio pipes.
+        subprocess.Popen(
+            [str(self.exe_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
 
         win = wait_for_window(find_main_window, timeout=timeout, poll_interval=0.35)
         if win is None:
@@ -227,6 +248,8 @@ class NspireDriver:
         if self._calculator_page_ready:
             return
         focus_window(main.hwnd)
+        # Dismiss any already-open page chooser on a fresh document before pressing Ctrl+I.
+        send_key_chord("escape", after_s=0.20)
         # Ctrl+I opens the "add page" app chooser; pressing `1` inserts a Calculator page.
         send_key_chord("ctrl+i", after_s=0.45)
         send_key_chord("1", after_s=0.65)
@@ -293,6 +316,30 @@ class NspireDriver:
             screenshot_png=self._safe_capture(fresh_main),
         )
 
+    def _has_open_dialog_unlocked(self, main: WindowInfo) -> bool:
+        """Return True if TI-Nspire currently shows a modal dialog or another foreground window."""
+        if find_nspire_dialogs(main.pid):
+            return True
+        fg = get_foreground_window_info()
+        return fg is not None and fg.pid == main.pid and fg.hwnd != main.hwnd
+
+    def _wait_for_dialog_state_unlocked(
+        self,
+        main: WindowInfo,
+        *,
+        want_open: bool,
+        timeout: float = 2.0,
+        poll_interval: float = 0.1,
+    ) -> bool:
+        """Wait until `_has_open_dialog_unlocked(main)` equals `want_open` or timeout expires."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self._has_open_dialog_unlocked(main) is want_open:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll_interval)
+
     def _read_console_unlocked(self, se_win: WindowInfo) -> str:
         """Click inside the Script Editor Console pane and copy all text via Ctrl+A, Ctrl+C."""
         fresh_se = focus_window(se_win.hwnd)
@@ -300,10 +347,15 @@ class NspireDriver:
 
         sentinel = make_sentinel()
         set_clipboard_text(sentinel)
+        seq_before = get_clipboard_sequence_number()
         send_key_chord("ctrl+a", after_s=0.10)
         send_key_chord("ctrl+c", after_s=0.05)
 
-        changed, text = wait_for_clipboard_change(sentinel, timeout=CLIPBOARD_POLL_TIMEOUT_S)
+        changed, text = wait_for_clipboard_change(
+            sentinel,
+            timeout=CLIPBOARD_POLL_TIMEOUT_S,
+            seq_before=seq_before,
+        )
         if not changed or text is None:
             # Empty console leaves clipboard untouched.
             return ""
@@ -369,26 +421,57 @@ class NspireDriver:
             send_key_chord("ctrl+enter" if approximate else "enter", after_s=0.05)
             time.sleep(CALC_EVAL_WAIT_S)
 
-            # Read last result from history via Up -> Ctrl+C using a clipboard sentinel.
+            # Entry-line check: if text remains on the entry line, the expression was NOT evaluated
+            # (e.g. incomplete or syntax error that kept the cursor on the entry line).
+            entry_sentinel = make_sentinel()
+            set_clipboard_text(entry_sentinel)
+            entry_seq = get_clipboard_sequence_number()
+            send_key_chord("ctrl+a", after_s=0.08)
+            send_key_chord("ctrl+c", after_s=0.05)
+            entry_changed, entry_copied = wait_for_clipboard_change(
+                entry_sentinel,
+                timeout=CLIPBOARD_POLL_TIMEOUT_S,
+                seq_before=entry_seq,
+            )
+            if entry_changed and entry_copied is not None and entry_copied.strip():
+                # Clear the unevaluated entry line so subsequent calculations start cleanly.
+                send_key_chord("ctrl+a", after_s=0.08)
+                send_key_chord("backspace", after_s=0.08)
+                return {
+                    "ok": False,
+                    "expression": expr,
+                    "error": f"Expression not evaluated (syntax/incomplete): {entry_copied.strip()}",
+                    "approximate": approximate,
+                }
+
+            # Read last result from history via Up -> Ctrl+C using sequence-number change detection.
             sentinel = make_sentinel()
             set_clipboard_text(sentinel)
+            seq_before = get_clipboard_sequence_number()
             send_key_chord("up", after_s=0.15)
             send_key_chord("ctrl+c", after_s=0.05)
-            changed, copied = wait_for_clipboard_change(sentinel, timeout=CLIPBOARD_POLL_TIMEOUT_S)
+            changed, copied = wait_for_clipboard_change(
+                sentinel,
+                timeout=CLIPBOARD_POLL_TIMEOUT_S,
+                seq_before=seq_before,
+            )
 
-            modal_detected = (not changed) or (copied is None) or (copied.strip() == expr)
+            modal_detected = (not changed) or (copied is None)
             if modal_detected:
                 # Errors in Calculator pop up a modal Error dialog inside the Swing canvas;
                 # pressing Enter dismisses it, leaving "Error: <message>" in the history.
-                LOGGER.info("Calculator copy unchanged/echoed expression; dismissing modal Error dialog")
+                LOGGER.info("Calculator copy unchanged; dismissing modal Error dialog")
                 send_key_chord("enter", after_s=0.45)
 
                 sentinel2 = make_sentinel()
                 set_clipboard_text(sentinel2)
+                seq_before2 = get_clipboard_sequence_number()
                 send_key_chord("up", after_s=0.15)
                 send_key_chord("ctrl+c", after_s=0.05)
                 changed2, copied2 = wait_for_clipboard_change(
-                    sentinel2, timeout=CLIPBOARD_POLL_TIMEOUT_S
+                    sentinel2,
+                    timeout=CLIPBOARD_POLL_TIMEOUT_S,
+                    seq_before=seq_before2,
                 )
                 if changed2 and copied2 is not None:
                     copied = copied2
@@ -459,21 +542,45 @@ class NspireDriver:
             if new_page and se_win is not None:
                 # Close existing Script Editor so Insert Script cleanly opens a new script page.
                 focus_window(se_win.hwnd)
-                send_key_chord("ctrl+w", after_s=0.45)
+                send_key_chord("ctrl+w", after_s=0.25)
+                close_deadline = time.monotonic() + 2.0
+                while find_script_editor_window() is not None and time.monotonic() < close_deadline:
+                    time.sleep(0.1)
+                if find_script_editor_window() is not None:
+                    raise NspireError(
+                        "Failed to close the existing Script Editor window before opening a new script page.",
+                        screenshot_png=self._safe_capture(se_win),
+                    )
                 se_win = None
 
             if se_win is None:
-                se_win = self._open_script_editor_unlocked(main, title=title or "mcp_script")
-                # Opening a script page switches the active page away from Calculator.
-                self._calculator_page_ready = False
+                se_win = self._open_script_editor_unlocked(
+                    main,
+                    title=(title or "").strip() or "mcp_script",
+                )
+
+            # Running/focusing a script switches the main document away from Calculator.
+            self._calculator_page_ready = False
 
             console_before = self._read_console_unlocked(se_win)
 
             # Focus the code editor pane, replace all code, and execute via Ctrl+S ("Set Script").
             fresh_se = focus_window(se_win.hwnd)
             click_window(fresh_se, EDITOR_CLICK_REL[0], EDITOR_CLICK_REL[1], relative=True, after_s=0.15)
-            self._paste_text_unlocked(code, select_all=True)
-            send_key_chord("ctrl+s", after_s=0.1)
+            if code:
+                self._paste_text_unlocked(code, select_all=True)
+            else:
+                send_key_chord("ctrl+a", after_s=0.08)
+                send_key_chord("backspace", after_s=0.08)
+            send_key_chord("ctrl+s", after_s=0.15)
+
+            # Switch the main document to this script's page via Script Editor File -> Focus Script:
+            # Alt+F opens File menu with 'Close' highlighted; Down x3 -> Enter selects 'Focus Script'.
+            send_key_chord("alt+f", after_s=0.25)
+            for _ in range(3):
+                send_key_chord("down", after_s=0.06)
+            send_key_chord("enter", after_s=0.15)
+
             time.sleep(SCRIPT_RUN_WAIT_S)
 
             console_after = self._read_console_unlocked(fresh_se)
@@ -546,24 +653,55 @@ class NspireDriver:
     def save_document(self, path: str) -> dict[str, Any]:
         """Save the active TI-Nspire document to an absolute `.tns` path via Ctrl+S."""
         target_path = validate_tns_path(path, must_exist=False)
-        if not target_path.parent.exists():
+        if not target_path.parent.is_dir():
             raise ValueError(f"Parent directory does not exist: {target_path.parent}")
 
         existed_before = target_path.exists()
-        prev_mtime = target_path.stat().st_mtime if existed_before else None
+        prev_mtime_ns = target_path.stat().st_mtime_ns if existed_before else None
 
         with GUI_LOCK, preserve_clipboard():
             main = self._ensure_running_unlocked()
             focus_window(main.hwnd)
 
-            send_key_chord("ctrl+s", after_s=0.75)
+            send_key_chord("ctrl+s", after_s=0.20)
+
+            # Wait briefly for a Save As dialog, or for an in-place save to update target_path.
+            dialog_opened = False
+            saved_in_place = False
+            detect_deadline = time.monotonic() + 1.5
+            while time.monotonic() < detect_deadline:
+                if self._has_open_dialog_unlocked(main):
+                    dialog_opened = True
+                    break
+                if existed_before and target_path.is_file() and target_path.stat().st_mtime_ns != prev_mtime_ns:
+                    saved_in_place = True
+                    break
+                time.sleep(0.1)
+
+            if saved_in_place:
+                fresh_main = get_window_info(main.hwnd) or main
+                return {
+                    "saved": True,
+                    "path": str(target_path),
+                    "main_title": fresh_main.title,
+                }
+
+            if not dialog_opened:
+                fresh_main = get_window_info(main.hwnd) or main
+                raise NspireError(
+                    f"Save As dialog did not appear after Ctrl+S for {target_path}. "
+                    "Note: if the document was already saved under another filename, Ctrl+S saves "
+                    "in place without opening Save As. Aborted before pasting path to avoid "
+                    "modifying the active document.",
+                    screenshot_png=self._safe_capture(fresh_main),
+                )
 
             # Paste target path into the Swing Save As file chooser filename field and press Enter.
             self._paste_text_unlocked(str(target_path), select_all=True)
             send_key_chord("enter", after_s=0.65)
 
-            # Handle "replace existing file?" confirmation dialog if present.
-            if existed_before or find_nspire_dialogs(main.pid):
+            # Handle "replace existing file?" confirmation dialog only if a dialog is actually open.
+            if self._has_open_dialog_unlocked(main):
                 send_key_chord("enter", after_s=0.65)
 
             # Wait briefly for file to appear or update on disk.
@@ -571,7 +709,7 @@ class NspireDriver:
             saved = False
             while time.monotonic() < deadline:
                 if target_path.is_file():
-                    if not existed_before or target_path.stat().st_mtime != prev_mtime:
+                    if not existed_before or target_path.stat().st_mtime_ns != prev_mtime_ns:
                         saved = True
                         break
                 time.sleep(0.2)
@@ -600,10 +738,27 @@ class NspireDriver:
             main = self._ensure_running_unlocked()
             focus_window(main.hwnd)
 
-            send_key_chord("ctrl+o", after_s=0.75)
-            self._paste_text_unlocked(str(target_path), select_all=True)
-            send_key_chord("enter", after_s=1.2)
+            send_key_chord("ctrl+o", after_s=0.20)
+            if not self._wait_for_dialog_state_unlocked(main, want_open=True, timeout=2.0):
+                fresh_main = get_window_info(main.hwnd) or main
+                raise NspireError(
+                    f"Open dialog did not appear after Ctrl+O for {target_path}. "
+                    "Aborted before pasting path to avoid modifying the active document.",
+                    screenshot_png=self._safe_capture(fresh_main),
+                )
 
+            self._paste_text_unlocked(str(target_path), select_all=True)
+            send_key_chord("enter", after_s=0.50)
+
+            if not self._wait_for_dialog_state_unlocked(main, want_open=False, timeout=2.5):
+                fresh_main = get_window_info(main.hwnd) or main
+                raise NspireError(
+                    f"Open dialog or error popup remained open after attempting to open {target_path}. "
+                    "Inspect the attached screenshot.",
+                    screenshot_png=self._safe_capture(fresh_main),
+                )
+
+            time.sleep(0.5)
             self._calculator_page_ready = False
             fresh_main = get_window_info(main.hwnd) or main
             return {
@@ -646,12 +801,14 @@ class NspireDriver:
             }
 
 
+_DRIVER_LOCK = threading.Lock()
 _DEFAULT_DRIVER: NspireDriver | None = None
 
 
 def get_driver() -> NspireDriver:
     """Return the process-wide singleton `NspireDriver` instance."""
     global _DEFAULT_DRIVER
-    if _DEFAULT_DRIVER is None:
-        _DEFAULT_DRIVER = NspireDriver()
-    return _DEFAULT_DRIVER
+    with _DRIVER_LOCK:
+        if _DEFAULT_DRIVER is None:
+            _DEFAULT_DRIVER = NspireDriver()
+        return _DEFAULT_DRIVER
