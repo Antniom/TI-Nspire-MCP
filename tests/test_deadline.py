@@ -25,6 +25,8 @@ def sent(monkeypatch):
 
     monkeypatch.setattr(gin, "_send_inputs", fake_send)
     monkeypatch.setattr(gin, "assert_foreground_pid", lambda pid: None)
+    # Pretend Ctrl is still physically held when actions end.
+    monkeypatch.setattr(gin, "_held_modifiers", lambda: [0x11])
     return calls
 
 
@@ -34,7 +36,7 @@ def test_expired_deadline_blocks_input(sent):
             time.sleep(0.08)
             gin.send_key_chord("ctrl+a", after_s=0)
     # Only the modifier release from gui_action's cleanup went out (deadline-exempt).
-    assert sent == [(len(gin._MODIFIER_VKS), False)]
+    assert sent == [(1, False)]
 
 
 def test_key_up_sent_even_if_deadline_hits_mid_chord(sent):
@@ -44,7 +46,7 @@ def test_key_up_sent_even_if_deadline_hits_mid_chord(sent):
     # down (enforced), up (exempt), modifier release (exempt)
     assert sent[0][1] is True
     assert sent[1] == (2, False)
-    assert sent[-1] == (len(gin._MODIFIER_VKS), False)
+    assert sent[-1] == (1, False)
 
 
 def test_dsleep_never_overruns_deadline():
@@ -120,3 +122,17 @@ def test_log_file_created(tmp_path, monkeypatch):
         for h in saved[0]:
             root.addHandler(h)
         root.setLevel(saved[1])
+
+
+def test_no_release_when_nothing_held(monkeypatch):
+    calls = []
+    monkeypatch.setattr(gin, "_send_inputs", lambda inputs, enforce_deadline=True: calls.append(len(inputs)))
+    monkeypatch.setattr(gin, "_held_modifiers", lambda: [])
+    gin.release_all_modifiers()
+    assert calls == []
+
+
+def test_windows_key_never_released_or_allowed():
+    assert 0x5B not in gin._MODIFIER_VKS and 0x5C not in gin._MODIFIER_VKS
+    with pytest.raises(ValueError):
+        gin.parse_key_chord("win+up")

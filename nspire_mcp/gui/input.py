@@ -91,9 +91,9 @@ MODIFIER_VKS: dict[str, int] = {
     "control": 0x11,
     "alt": 0x12,       # VK_MENU
     "shift": 0x10,     # VK_SHIFT
-    "win": 0x5B,       # VK_LWIN
-    "meta": 0x5B,
 }
+# The Windows key is deliberately not allowed: Win+<key> are system shortcuts (resize,
+# snap, switch apps...) that act on whatever window is in front, never on TI-Nspire.
 
 NAMED_KEY_VKS: dict[str, int] = {
     **MODIFIER_VKS,
@@ -217,12 +217,30 @@ def _send_inputs(inputs: list[INPUT], enforce_deadline: bool = True) -> None:
         LOGGER.warning("SendInput sent %d/%d events (last_error=%s)", sent, len(inputs), err)
 
 
-_MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5)
+# Shift/Ctrl/Alt (generic + left/right). Never the Windows key: a stray Win key-up is
+# treated by Windows as a Win press, which turns following arrow keys into Win+Up/Down
+# and resizes whatever window is in front.
+_MODIFIER_VKS = (0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5)
+
+
+def _held_modifiers() -> list[int]:
+    user32 = _get_user32()
+    get_state = user32.GetAsyncKeyState
+    get_state.argtypes = [ctypes.c_int]
+    get_state.restype = ctypes.c_short
+    return [vk for vk in _MODIFIER_VKS if get_state(vk) & 0x8000]
 
 
 def release_all_modifiers() -> None:
-    """Send key-up for every modifier (Shift/Ctrl/Alt/Win), ignoring the action deadline."""
-    _send_inputs([_make_key_input(vk, key_up=True) for vk in _MODIFIER_VKS], enforce_deadline=False)
+    """Send key-up only for Shift/Ctrl/Alt keys that are actually held down.
+
+    Ignores the action deadline. Sending key-ups for keys that are not down is not
+    harmless (a lone Alt key-up activates the menu bar), so check the real state first.
+    """
+    held = _held_modifiers()
+    if held:
+        LOGGER.warning("Releasing modifier keys still held after action: %s", [hex(v) for v in held])
+        _send_inputs([_make_key_input(vk, key_up=True) for vk in held], enforce_deadline=False)
 
 
 def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
