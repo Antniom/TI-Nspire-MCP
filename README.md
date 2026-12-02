@@ -114,6 +114,7 @@ Because TI-Nspire CX Student Software is a Java Swing desktop application with n
 | `nspire_calculate(expression, approximate=False)` | Evaluates a numeric expression on a Calculator page (exact Enter or approximate Ctrl+Enter) and reads back the result. |
 | `nspire_run_lua_script(code, title="mcp_script", new_page=False, skip_syntax_check=False)` | Checks syntax, opens or reuses Script Editor, replaces code, runs `Ctrl+S` ("Set Script"), focuses the script page (`File -> Focus Script`), diffs console output, detects errors, and returns JSON + main-window screenshot. |
 | `nspire_get_console()` | Reads the full accumulated Script Editor Console text. |
+| `nspire_get_script_source()` | Reads the Lua source of the script on the page shown (Edit Script, copy, close; changes nothing). |
 | `nspire_send_keys(keys, window="main")` | Low-level escape hatch sending validated named keys / single ASCII letter & digit chords (rejects arbitrary text). |
 | `nspire_paste_text(text, window="main")` | Pastes Unicode text via clipboard (`CF_UNICODETEXT` + `Ctrl+V`), preserving and restoring prior clipboard text. |
 | `nspire_click(x, y, window="main", relative=True)` | Left-clicks at `[0..1]` fractions of window rect (`relative=True`) or pixel offsets in screenshot space (`relative=False`). |
@@ -139,3 +140,10 @@ Non-GUI unit tests (docs index & builder, Lua syntax/5.1 warnings, GUI consent g
 - **Lua 5.1 vs 5.4**: `lupa` embeds Lua 5.4 while TI-Nspire runs Lua 5.1; `lua_check_syntax` adds a warning scan for Lua 5.2–5.4 operators and APIs.
 - **No direct `.tns` binary generation**: `.tns` documents are opened and saved strictly through the TI-Nspire application.
 - **No network at runtime**: All documentation queries run against the locally built `docs/generated/sections.json`.
+
+## Plugin (Claude.ai, Cowork, Claude Code)
+
+`python scripts/build_plugin.py` builds `dist/`: the plugin folder `dist/ti-nspire/`, the same zipped
+as `dist/ti-nspire.plugin`, and `dist/ti-nspire-lua-skill.zip` (skill only, for Claude.ai). Plugin
+sources live in `plugin/` (manifest, `.mcp.json`, launcher) and `skills/ti-nspire-lua/`. See
+`plugin/README.md` for install steps per app.
