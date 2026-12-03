@@ -1,6 +1,6 @@
 """Assemble the installable plugin and the Claude.ai skill zip into dist/.
 
-  dist/ti-nspire/              plugin folder (Claude Code: /plugin marketplace add or --plugin-dir)
+  dist/ti-nspire/              plugin folder (Claude Code: --plugin-dir)
   dist/ti-nspire.plugin        same folder zipped (Cowork / Claude desktop: install from file)
   dist/ti-nspire-lua-skill.zip skill only (Claude.ai: Settings > Capabilities > Skills > Upload)
 
@@ -26,16 +26,18 @@ def zip_dir(src: Path, dest: Path, arc_root: str = "") -> None:
 
 
 def main() -> None:
-    sections = ROOT / "docs" / "generated" / "sections.json"
-    if not sections.is_file():
-        raise SystemExit("docs/generated/sections.json is missing: run scripts/build_docs.py first.")
+    # The repository root is the plugin (GitHub installs use it as is); this copies only the
+    # files an installed plugin needs. TI's guide text is not bundled: the launcher downloads
+    # the guides and builds the search index on first start.
     if OUT.exists():
         shutil.rmtree(OUT)
-    shutil.copytree(ROOT / "plugin", OUT, ignore=IGNORE)
-    shutil.copytree(ROOT / "nspire_mcp", OUT / "nspire_mcp", ignore=IGNORE)
-    shutil.copytree(ROOT / "skills", OUT / "skills", ignore=IGNORE)
-    (OUT / "docs" / "generated").mkdir(parents=True)
-    shutil.copy2(sections, OUT / "docs" / "generated" / "sections.json")
+    OUT.mkdir(parents=True)
+    for d in (".claude-plugin", "nspire_mcp", "skills"):
+        shutil.copytree(ROOT / d, OUT / d, ignore=IGNORE)
+    (OUT / "scripts").mkdir()
+    for f in (".mcp.json", "requirements-runtime.txt", "README.md",
+              "scripts/launch_server.py", "scripts/build_docs.py"):
+        shutil.copy2(ROOT / f, OUT / f)
 
     zip_dir(OUT, DIST / "ti-nspire.plugin")
     zip_dir(ROOT / "skills" / "ti-nspire-lua", DIST / "ti-nspire-lua-skill.zip", "ti-nspire-lua")

@@ -475,6 +475,12 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Output JSON path (default: {DEFAULT_OUTPUT}).",
     )
     parser.add_argument(
+        "--pdf-cache",
+        type=Path,
+        default=DEFAULT_PDF_DIR,
+        help=f"Where downloaded PDFs are kept (default: {DEFAULT_PDF_DIR}).",
+    )
+    parser.add_argument(
         "--force-download",
         action="store_true",
         help="Re-download PDFs even if cached copies already exist.",
@@ -485,6 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         pdf_dir=args.pdf_dir,
         output_path=args.output,
         force_download=args.force_download,
+        target_pdf_dir=args.pdf_cache,
     )
     print(f"Built {len(sections)} sections -> {args.output}")
     return 0

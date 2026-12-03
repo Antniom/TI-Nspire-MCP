@@ -1,62 +1,81 @@
-# nspire-mcp
+# TI-Nspire MCP
 
-An MCP server (Python 3.11, stdio transport, official `mcp` SDK) that lets AI agents:
+A plugin for Claude (Claude Code, Cowork / Claude desktop, Claude.ai) that writes Lua apps for TI-Nspire
+CX / CX II calculators. On Windows it can also drive the **TI-Nspire CX Student Software** to run,
+test and save them.
 
-1. Search and read the official **TI-Nspire Lua Scripting API Reference** and **Writing Lua Scripts** guides locally (offline at runtime).
-2. Check TI-Nspire Lua script syntax locally (including Lua 5.1 compatibility warnings).
-3. Drive the installed **TI-Nspire CX Student Software** on Windows: evaluate Calculator expressions, push and execute Lua scripts in the Script Editor, read console output, take window-only screenshots, and open/save `.tns` documents.
+| Part | What it does | Where it works |
+|---|---|---|
+| Skill `ti-nspire-lua` | How to write TI-Nspire Lua: workflow, condensed API reference, pitfalls checked in the software, two app templates (menu solver; tabbed app with an editable table) | Claude.ai, Cowork, Claude Code |
+| MCP server `nspire` | 17 tools: search the official Lua API guides, syntax-check Lua, launch TI-Nspire, run a script and read its console, screenshot, calculate, open/save .tns, read a page's Lua source | Cowork and Claude Code on Windows with TI-Nspire CX Student Software installed |
 
-## Requirements
+Claude.ai (web) cannot reach programs on your PC, so there you get the skill only: Claude writes the
+script and tells you how to paste it into the Script Editor.
 
-- **Windows 10/11** with **TI-Nspire CX Student Software** installed at:
-  `C:\Program Files\TI Education\TI-Nspire CX Student Software\TI-Nspire CX Student Software.exe`
-  (overrideable via the `NSPIRE_EXE` environment variable).
-- **Python 3.11** (virtual environment at `.venv`).
+## Install
 
-## Installation
+**Claude Code, from the marketplace**
+
+```
+/plugin marketplace add Antniom/Antonio_Coelho_AI_Stuff
+/plugin install ti-nspire@antonio-coelho-ai-stuff
+```
+
+**Claude desktop / Cowork**: add the marketplace `Antniom/Antonio_Coelho_AI_Stuff` in the plugin
+settings and install **TI-Nspire Lua**.
+
+**From a clone**: `claude --plugin-dir <path-to-clone>` for one session.
+
+**Claude.ai**: `python scripts/build_plugin.py` builds `dist/ti-nspire-lua-skill.zip`. Upload it as a
+custom skill (Settings → Capabilities → Skills).
+
+### Requirements for the MCP server
+
+- Windows 10/11 with TI-Nspire CX Student Software installed at its default path, or set `NSPIRE_EXE`.
+- Python 3.10+ on PATH as `python` (python.org installer, "Add to PATH").
+- The first start needs internet. It does two things:
+  - installs the packages (mcp, mss, pywin32, lupa, pymupdf) into `%LOCALAPPDATA%\nspire-mcp\venv-…`.
+    This takes about a minute; if the client times out, restart it once the install has finished.
+  - downloads TI's *Lua Scripting API Reference* and *Writing Lua Scripts* guides from
+    education.ti.com and builds the search index in the background. This repository does not
+    include the guides. Build log: `%LOCALAPPDATA%\nspire-mcp\docs\docs-build.log`.
+
+When the Claude desktop app starts the server, Windows redirects `%LOCALAPPDATA%\nspire-mcp` to
+`%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Local\nspire-mcp`.
+
+## Safety: Claude controls your mouse and keyboard
+
+The GUI tools work by clicking and typing into TI-Nspire. Before the first one runs, a Windows
+dialog asks for your consent. While Claude works, don't touch the mouse or keyboard. Every action
+has a hard time limit and stops if TI-Nspire loses focus, and clicks outside TI-Nspire are refused.
+
+Environment variables:
+- `NSPIRE_MCP_GUI_CONSENT=1` skips the dialog.
+- `NSPIRE_MCP_ACTION_TIMEOUT_S` sets the time limit (default 15).
+- `NSPIRE_MCP_LOG_DIR` moves the logs.
+- `NSPIRE_DOCS_PATH` points to the search index file.
+- `NSPIRE_EXE` points to the TI-Nspire executable.
+
+## Development
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/build_docs.py   # downloads TI's PDFs, builds docs/generated/sections.json
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-## Build the Lua API Documentation Index
-
-The MCP server never accesses the network at runtime. Build `docs/generated/sections.json` once before using the documentation tools:
+To register a clone directly, without the plugin launcher:
 
 ```powershell
-# Use local PDFs already placed in docs/generated/pdf/ (api.pdf and writing.pdf):
-.\.venv\Scripts\python.exe scripts/build_docs.py --pdf-dir docs/generated/pdf
-
-# Or download the official TI PDFs automatically into docs/generated/pdf/ and build:
-.\.venv\Scripts\python.exe scripts/build_docs.py
+claude mcp add nspire -- C:\path\to\TI-Nspire-MCP\.venv\Scripts\python.exe -m nspire_mcp
 ```
 
-## Registering with MCP Clients
+Layout: the repository root is the plugin (`.claude-plugin/plugin.json`, `.mcp.json`,
+`scripts/launch_server.py`, `nspire_mcp/`, `skills/`). `python scripts/build_plugin.py` builds
+`dist/ti-nspire/`, `dist/ti-nspire.plugin` (a zip for installing from file) and the skill zip.
 
-### Claude Code
-
-```powershell
-claude mcp add nspire -- C:\Users\anton\Desktop\NSpire\.venv\Scripts\python.exe -m nspire_mcp
-```
-
-*(Replace `C:\Users\anton\Desktop\NSpire` with your local clone path.)*
-
-### Generic MCP Client (`mcpServers` JSON)
-
-```json
-{
-  "mcpServers": {
-    "nspire": {
-      "command": "C:\\Users\\anton\\Desktop\\NSpire\\.venv\\Scripts\\python.exe",
-      "args": ["-m", "nspire_mcp"],
-      "cwd": "C:\\Users\\anton\\Desktop\\NSpire"
-    }
-  }
-}
-```
-
-## Safety: GUI control
+## Safety: GUI control (details)
 
 Because TI-Nspire CX Student Software is a Java Swing desktop application with no UI Automation tree inside its canvas, GUI automation tools (`nspire_*` except read-only `nspire_status`) drive it using real Windows keyboard chords, mouse clicks, window focus, and the clipboard (which is saved and restored around operations).
 
@@ -68,16 +87,16 @@ Because TI-Nspire CX Student Software is a Java Swing desktop application with n
 - **Hands off during active actions**: While a GUI action is running (a few seconds), avoid typing, clicking, using the clipboard, or moving/minimising/closing TI-Nspire windows. You can use your PC normally between actions.
 - **Focus guard**: Before sending any keyboard chord, click, or clipboard paste, the driver verifies that the foreground window belongs to the TI-Nspire process. If focus cannot be brought to TI-Nspire or if you switch windows mid-operation, the action aborts immediately without sending input into another application.
 - **Hard time limit**: Every GUI action has a time limit (default **15 s**, set `NSPIRE_MCP_ACTION_TIMEOUT_S` to change; launching the app gets extra time). When it runs out, the action stops before sending any further input, any Shift/Ctrl/Alt still held down is released, the clipboard is restored, and the tool returns a "timed out" error. If another action still holds the GUI, a new one waits at most the time limit and then fails with "Another TI-Nspire action is still running".
-- **Log file**: Every run writes a debug log to `logs/nspire_mcp.log` in the repo (rotated at 1 MB, 3 backups; set `NSPIRE_MCP_LOG_DIR` to move it). It records each GUI action's start, end, duration and outcome, every key chord, and focus checks — check it first if something stalls. Code and clipboard contents are not logged.
+- **Log file**: Every run writes a debug log, `nspire_mcp.log` (rotated at 1 MB, 3 backups): under `%LOCALAPPDATA%\nspire-mcp\logs` for the plugin, `logs/` in a clone; `NSPIRE_MCP_LOG_DIR` moves it. It records each GUI action's start, end, duration and outcome, every key chord, and focus checks — check it first if something stalls. Code and clipboard contents are not logged.
 - **Pre-granting consent via config**: If you prefer to grant GUI consent upfront in your MCP client configuration (skipping the per-process confirmation dialog), set the environment variable `NSPIRE_MCP_GUI_CONSENT=1`:
 
 ```json
 {
   "mcpServers": {
     "nspire": {
-      "command": "C:\\Users\\anton\\Desktop\\NSpire\\.venv\\Scripts\\python.exe",
+      "command": "C:\\path\\to\\TI-Nspire-MCP\\.venv\\Scripts\\python.exe",
       "args": ["-m", "nspire_mcp"],
-      "cwd": "C:\\Users\\anton\\Desktop\\NSpire",
+      "cwd": "C:\\path\\to\\TI-Nspire-MCP",
       "env": {
         "NSPIRE_MCP_GUI_CONSENT": "1"
       }
@@ -139,11 +158,5 @@ Non-GUI unit tests (docs index & builder, Lua syntax/5.1 warnings, GUI consent g
 - **Keyboard layout safety**: Never simulates character typing; all text entry goes through the Unicode clipboard + `Ctrl+V` (saving and restoring previous clipboard text).
 - **Lua 5.1 vs 5.4**: `lupa` embeds Lua 5.4 while TI-Nspire runs Lua 5.1; `lua_check_syntax` adds a warning scan for Lua 5.2–5.4 operators and APIs.
 - **No direct `.tns` binary generation**: `.tns` documents are opened and saved strictly through the TI-Nspire application.
-- **No network at runtime**: All documentation queries run against the locally built `docs/generated/sections.json`.
+- **Network**: the server itself never goes online. The plugin launcher needs internet once, on the first start, to install packages and download TI's two guides for the search index.
 
-## Plugin (Claude.ai, Cowork, Claude Code)
-
-`python scripts/build_plugin.py` builds `dist/`: the plugin folder `dist/ti-nspire/`, the same zipped
-as `dist/ti-nspire.plugin`, and `dist/ti-nspire-lua-skill.zip` (skill only, for Claude.ai). Plugin
-sources live in `plugin/` (manifest, `.mcp.json`, launcher) and `skills/ti-nspire-lua/`. See
-`plugin/README.md` for install steps per app.

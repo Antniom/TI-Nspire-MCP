@@ -22,9 +22,10 @@ DEFAULT_SECTIONS_PATH = (
     Path(__file__).resolve().parent.parent / "docs" / "generated" / "sections.json"
 )
 MISSING_DOCS_MESSAGE = (
-    "Lua API documentation index not found. "
-    "Build it first by running: python scripts/build_docs.py "
-    "(or python scripts/build_docs.py --pdf-dir docs/generated/pdf)"
+    "Lua API documentation index not found. When installed as a plugin it is built on the "
+    "first start by downloading TI's guides (about a minute): try again shortly, and see "
+    "docs-build.log in the nspire-mcp data folder if it keeps failing. From a clone, build it "
+    "with: python scripts/build_docs.py (or --pdf-dir docs/generated/pdf for local PDFs)"
 )
 
 _TOKEN_SPLIT_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
