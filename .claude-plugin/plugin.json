@@ -9,6 +9,7 @@
   },
   "homepage": "https://github.com/Antniom/TI-Nspire-MCP",
   "repository": "https://github.com/Antniom/TI-Nspire-MCP",
+  "license": "MIT",
   "keywords": [
     "ti-nspire",
     "lua",
