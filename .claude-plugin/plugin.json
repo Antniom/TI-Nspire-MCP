@@ -1,7 +1,6 @@
 {
   "name": "ti-nspire",
   "displayName": "TI-Nspire Lua",
-  "version": "0.2.0",
   "description": "Write TI-Nspire CX Lua apps from proven templates, and let Claude drive the TI-Nspire CX Student Software on Windows to run, test and save them.",
   "author": {
     "name": "António Coelho",
@@ -9,5 +8,11 @@
   },
   "homepage": "https://github.com/Antniom/TI-Nspire-MCP",
   "repository": "https://github.com/Antniom/TI-Nspire-MCP",
-  "keywords": ["ti-nspire", "lua", "calculator", "education", "mcp"]
+  "keywords": [
+    "ti-nspire",
+    "lua",
+    "calculator",
+    "education",
+    "mcp"
+  ]
 }
