@@ -111,7 +111,9 @@ local COLORS = {
 
 -- Handheld font sizes are limited to 7, 9, 10, 11, 12 and 24 (desktop accepts any).
 local FONT_SM, FONT_NR, FONT_HD = 7, 9, 9
-local LH, LH_SM, HDR_H, FOOTER_H, PAD = 13, 12, 15, 12, 2
+-- Line heights are measured from the real font in on.paint (measureFonts): a fixed
+-- 12-15 px is too small for size 9 and clips text. These are only starting values.
+local LH, LH_SM, HDR_H, FOOTER_H, PAD = 17, 12, 18, 12, 2
 
 -- ============================================================
 --  STATE (inputs survive document save via on.save/on.restore)
@@ -144,6 +146,15 @@ end
 
 local function setC(c) gc:setColorRGB(c[1], c[2], c[3]) end
 
+local function measureFonts()
+  gc:setFont("sansserif", "b", FONT_NR)
+  local th = gc:getStringHeight("Ag")
+  gc:setFont("sansserif", "r", FONT_SM)
+  local ts = gc:getStringHeight("Ag")
+  LH, HDR_H = th, th + 2
+  LH_SM, FOOTER_H = math.max(ts, 10), ts + 1
+end
+
 local function visibleLines() return math.floor((H - HDR_H - FOOTER_H) / LH_SM) end
 
 -- ============================================================
@@ -168,13 +179,13 @@ local function drawMenu()
   local y = HDR_H
   for i, m in ipairs(MODULES) do
     if i == state.menuSel then
-      setC(groupColors[m.group]); gc:fillRect(0, y, W, LH_SM)
+      setC(groupColors[m.group]); gc:fillRect(0, y, W, LH)
       setC(COLORS.selT); gc:setFont("sansserif", "b", FONT_NR)
     else
       setC(COLORS.text); gc:setFont("sansserif", "r", FONT_NR)
     end
     gc:drawString(" " .. m.title, PAD, y, "top")
-    y = y + LH_SM
+    y = y + LH
   end
   drawFooter("Arrows=move  ENTER=select")
 end
@@ -189,9 +200,10 @@ local function drawInput()
   setC(COLORS.subtext); gc:setFont("sansserif", "r", FONT_SM)
   gc:drawString("Field " .. fi .. " of " .. nF, PAD, HDR_H + 2, "top")
   setC(COLORS.text); gc:setFont("sansserif", "b", FONT_NR)
-  gc:drawString(f[1], PAD, HDR_H + 12, "top")
+  local ly = HDR_H + 2 + LH_SM
+  gc:drawString(f[1], PAD, ly, "top")
 
-  local iy = HDR_H + 26
+  local iy = ly + LH + 1
   setC(COLORS.inputAct); gc:fillRect(PAD, iy, W - PAD * 2, LH + 4)
   setC(COLORS.inputBd); gc:drawRect(PAD, iy, W - PAD * 2, LH + 4)
   setC(COLORS.text); gc:setFont("sansserif", "b", FONT_NR)
@@ -283,6 +295,7 @@ end
 
 function on.paint(g)
   gc, W, H = g, platform.window:width(), platform.window:height()
+  measureFonts()
   local s = state.screen
   if s == "menu" then drawMenu()
   elseif s == "input" then drawInput()

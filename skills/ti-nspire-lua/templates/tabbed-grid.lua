@@ -62,11 +62,17 @@ local function asNum(s, default)
   return v
 end
 
+-- Draw text vertically centred in a box of height h. Measure instead of guessing an
+-- offset: "top"-aligned size-9/10 text is ~16 px tall and a fixed y + 2 clips it.
+local function drawInBox(gc, s, x, y, h)
+  gc:drawString(s, x, y + math.floor((h - gc:getStringHeight(s)) / 2), "top")
+end
+
 local function drawButton(gc, x, y, w, h, label)
   gc:setColorRGB(235, 235, 235); gc:fillRect(x, y, w, h)
   gc:setColorRGB(80, 80, 80); gc:drawRect(x, y, w, h)
   gc:setColorRGB(20, 20, 20); gc:setFont("sansserif", "r", 9)
-  gc:drawString(label, x + 4, y + 2, "top")
+  drawInBox(gc, label, x + 4, y, h)
 end
 
 local function clipText(gc, s, maxW)
@@ -108,7 +114,7 @@ end
 -- Optional: handleKey(key,app), charIn(ch,app), backspaceKey(app),
 -- escapeKey(app), handleMouseDown(x,y,app); return true when handled.
 function ui.newApp(tabs)
-  local app = { tabs = tabs, active = 1, tabHeight = 18, padding = 6,
+  local app = { tabs = tabs, active = 1, tabHeight = 20, padding = 6,
     scrollY = {}, lineHeight = 14, width = 320, height = 240, cachedLines = {} }
 
   function app:tab() return self.tabs[self.active] end
@@ -126,7 +132,7 @@ function ui.newApp(tabs)
       setColor(gc, i == self.active and ui.colors.tabActive or ui.colors.tabBg)
       gc:fillRect((i - 1) * tw, 0, tw, self.tabHeight)
       setColor(gc, ui.colors.tabBorder); gc:drawRect((i - 1) * tw, 0, tw, self.tabHeight)
-      setColor(gc, ui.colors.text); gc:drawString(t.title, (i - 1) * tw + 4, 3, "top")
+      setColor(gc, ui.colors.text); drawInBox(gc, t.title, (i - 1) * tw + 4, 0, self.tabHeight)
     end
 
     local cx, cy = self.padding, self.tabHeight + self.padding
@@ -326,8 +332,8 @@ function dataTab:render(gc, x, y, w, h, app)
   gc:setColorRGB(20, 20, 20); gc:setFont("sansserif", "b", 10)
   gc:drawString("Points (x, y, weight)", x, y, "top")
   local bx = x + w - 104
-  drawButton(gc, bx, y, 50, 15, "+Row"); addHit("add", bx, y, 50, 15)
-  drawButton(gc, bx + 54, y, 50, 15, "-Row"); addHit("rem", bx + 54, y, 50, 15)
+  drawButton(gc, bx, y, 50, 18, "+Row"); addHit("add", bx, y, 50, 18)
+  drawButton(gc, bx + 54, y, 50, 18, "-Row"); addHit("rem", bx + 54, y, 50, 18)
   gc:setFont("sansserif", "r", 9); gc:setColorRGB(30, 90, 180)
   gc:drawString(state.message or "", x, y + 18, "top")
   gc:clipRect("set", x, y + 34, w, h - 34)
