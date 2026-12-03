@@ -4,9 +4,12 @@ Lessons from real TI-Nspire CX study apps and from running scripts in the deskto
 
 ## Things that silently break
 
-- **`var.store` with a Lua table of records.** It does not throw; it returns an error string and stores
-  nothing. App state disappears when the document is reopened. Keep state in `on.save()` /
-  `on.restore(t)`; use `var.store` only to publish numbers, strings or numeric lists to other pages.
+- **`var.store` with a Lua table that is not a flat list.** Checked in TI-Nspire CX Student Software:
+  `var.store("v", {a = 1})` returns nil (looks like success) but `var.recall("v")` gives an empty
+  table: the keyed data is silently dropped. `var.store("v", {{a = 1}, {b = 2}})` returns the string
+  `"cannot store"` and stores nothing. Flat lists work, mixed too: `{1, 2, 3}` and `{1, "x"}` come
+  back intact. Keep app state (records, nested tables) in `on.save()` / `on.restore(t)`; use
+  `var.store` to publish numbers, strings and flat lists to other pages.
 - **Handlers that do not exist.** `on.keyDown`, `on.periodKey`, `on.negKey` are never called. Typed
   ".", "-" and the (−) key arrive in `on.charIn`.
 - **The TI minus sign.** The negative key and `math.evalStr` use U+2212 "−" (`"\226\136\146"`).

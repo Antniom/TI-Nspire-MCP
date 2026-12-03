@@ -367,7 +367,7 @@ function on.backspaceKey()
   end
 end
 
--- Lua tables cannot go through var.store; on.save/on.restore keeps them in the document.
+-- var.store drops keyed tables and refuses nested ones; on.save/on.restore keeps them in the document.
 function on.save()
   return { saved = state.saved, menuSel = state.menuSel }
 end

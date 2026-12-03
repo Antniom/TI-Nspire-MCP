@@ -294,7 +294,8 @@ local function compute(s)
 end
 
 -- Numbers (and strings / lists / matrices) can go to math variables, so
--- Calculator pages can use them. Lua tables cannot: keep those in on.save.
+-- Calculator pages can use them. Keyed or nested Lua tables cannot (keys are
+-- dropped silently): keep app state in on.save.
 local function publishResults()
   local res = compute(state)
   if res and var and var.store then

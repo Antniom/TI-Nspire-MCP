@@ -39,7 +39,8 @@ replace the marked "your data/engine" parts.
    - Everything `local`; helpers defined above their first use.
    - Domain logic in plain functions that return numbers/lines; UI only renders.
    - Numbers from the user go through one parser that accepts `,` decimals and the TI minus "−".
-   - Persist with `on.save`/`on.restore`; `var.store` only for numbers/strings/numeric lists.
+   - Persist with `on.save`/`on.restore`; `var.store` only for numbers, strings and flat lists
+     (keyed or nested tables are lost).
    - Handheld font sizes 7, 9, 10, 11, 12, 24; key hints in a footer; `pcall` around solvers.
    - Text the user will read on the calculator: short lines (≈45 chars at size 9), ASCII-safe if the
      user's language has accents and the font may lack them.

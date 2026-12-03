@@ -89,7 +89,8 @@ There is no `on.keyDown`, `on.periodKey` or `on.negKey`: the period and the (−
 
 ## 5. Math variables (`var`) — share values with Calculator, Graphs, Lists pages
 
-- `var.store(name, value)` — numbers, strings and numeric lists (tables of numbers); see `var.storeAt`
+- `var.store(name, value)` — numbers, strings and flat lists (`{1, 2, 3}`; `{1, "x"}` also works). Keyed
+  tables lose their keys silently and nested tables return `"cannot store"` (see pitfalls.md); see `var.storeAt`
   for list/matrix elements. **Not** general Lua tables (nested, string keys, mixed). Returns `nil` on success or an error message (no exception),
   so check the return value when it matters.
 - `var.recall(name)` → value, or `nil, err` if no Lua equivalent. `var.recallStr(name)` → string form.
