@@ -1,7 +1,7 @@
 {
   "name": "ti-nspire",
   "displayName": "NSpire Studio",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Write, run and test TI-Nspire CX Lua apps with NSpire Studio, a built-in TI-Nspire CX II emulator (no TI software needed), then save them to a calculator plugged in by USB. Headless, or with its window when you want to watch.",
   "author": {
     "name": "António Coelho",
