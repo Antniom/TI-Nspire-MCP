@@ -1,8 +1,8 @@
 {
   "name": "ti-nspire",
-  "displayName": "TI-Nspire Lua",
-  "version": "0.1.0",
-  "description": "Write TI-Nspire CX Lua apps from proven templates, and let Claude drive the TI-Nspire CX Student Software on Windows to run, test and save them.",
+  "displayName": "NSpire Studio",
+  "version": "0.5.2",
+  "description": "Write, run and test TI-Nspire CX Lua apps with NSpire Studio, a built-in TI-Nspire CX II emulator (no TI software needed), then save them to a calculator plugged in by USB. Headless, or with its window when you want to watch.",
   "author": {
     "name": "António Coelho",
     "url": "https://github.com/Antniom"
@@ -15,6 +15,8 @@
     "lua",
     "calculator",
     "education",
-    "mcp"
-  ]
+    "mcp",
+    "tns"
+  ],
+  "icon": ".claude-plugin/icon.png"
 }

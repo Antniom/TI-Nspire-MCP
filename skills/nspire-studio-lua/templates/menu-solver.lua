@@ -6,6 +6,9 @@
 -- Screens: "menu" | "input" | "result" | "viewer"
 -- Keys:    arrows move, Enter = next/confirm, Esc = back,
 --          digits / . / - / , / "a/b" type into the current field.
+-- Hint bar: the bottom 2 lines of every screen say what to do right now
+-- (the selected topic, the field being typed) and, after an action,
+-- what happened (say(text, "ok"|"error")).
 -------------------------------------------------------------------
 
 platform.apilevel = '2.0'
@@ -17,12 +20,14 @@ local function r4(x) return math.floor(x * 10000 + 0.5) / 10000 end
 --  MODULES (the only part you normally edit)
 --  kind = "solver": asks fields one by one, then calls solve()
 --  kind = "text":   shows a static list of lines (notes, theory)
+--  desc: one line shown in the hint bar when the topic is selected
 --  Each field: { label, default, hint }
 -- ============================================================
 
 local MODULES = {
   {
     title = "1. Quadratic equation",
+    desc = "Roots of a*x^2 + b*x + c = 0, real or complex",
     group = 1,
     kind = "solver",
     fields = {
@@ -53,6 +58,7 @@ local MODULES = {
   },
   {
     title = "2. Right triangle",
+    desc = "Hypotenuse, angles, area and perimeter from the two legs",
     group = 2,
     kind = "solver",
     fields = {
@@ -73,6 +79,7 @@ local MODULES = {
   },
   {
     title = "3. Notes",
+    desc = "Reference notes to read",
     group = 3,
     kind = "text",
     lines = {
@@ -104,7 +111,8 @@ local COLORS = {
   bg = { 235, 232, 225 }, hdrT = { 255, 255, 255 }, selT = { 255, 255, 255 },
   text = { 15, 15, 15 }, subtext = { 80, 80, 80 },
   inputAct = { 195, 220, 255 }, inputBd = { 120, 130, 160 },
-  resBg = { 248, 248, 240 }, footer = { 90, 90, 120 }, footerBg = { 210, 210, 220 },
+  resBg = { 248, 248, 240 }, footerBg = { 232, 236, 244 }, footerLine = { 150, 160, 180 },
+  hintInfo = { 30, 60, 120 }, hintOk = { 0, 110, 40 },
   sepLine = { 160, 160, 180 }, helpBg = { 240, 248, 255 }, helpText = { 30, 60, 120 },
   error = { 170, 20, 20 },
 }
@@ -127,6 +135,10 @@ local state = {
   result = {}, scroll = 0,
   saved = {}, -- saved[moduleIndex] = { "1", "2", ... } last inputs per module
 }
+
+-- Feedback from the last action, shown in the hint bar until the next key (nil = screen hint).
+local HINT = { text = nil, kind = "info" }
+local function say(text, kind) HINT.text, HINT.kind = text, kind or "ok" end
 
 -- ============================================================
 --  HELPERS
@@ -151,8 +163,10 @@ local function measureFonts()
   local th = gc:getStringHeight("Ag")
   gc:setFont("sansserif", "r", FONT_SM)
   local ts = gc:getStringHeight("Ag")
+  gc:setFont("sansserif", "r", 9)
+  local hs = gc:getStringHeight("Ag")
   LH, HDR_H = th, th + 2
-  LH_SM, FOOTER_H = math.max(ts, 10), ts + 1
+  LH_SM, FOOTER_H = math.max(ts, 10), 2 * hs + 2 -- hint bar: 2 lines of size 9
 end
 
 local function visibleLines() return math.floor((H - HDR_H - FOOTER_H) / LH_SM) end
@@ -167,10 +181,25 @@ local function drawHeader(title, c)
   gc:drawString(title, PAD, 1, "top")
 end
 
+-- Hint bar: feedback from the last action if any, else this screen's hint (wrapped, 2 lines).
 local function drawFooter(txt)
+  local kind = HINT.text and HINT.kind or "info"
+  txt = HINT.text or txt
   setC(COLORS.footerBg); gc:fillRect(0, H - FOOTER_H, W, FOOTER_H)
-  setC(COLORS.footer); gc:setFont("sansserif", "r", FONT_SM)
-  gc:drawString(txt, PAD, H - FOOTER_H, "top")
+  setC(COLORS.footerLine); gc:drawLine(0, H - FOOTER_H, W, H - FOOTER_H)
+  setC(kind == "error" and COLORS.error or kind == "ok" and COLORS.hintOk or COLORS.hintInfo)
+  gc:setFont("sansserif", "r", 9)
+  local lh = gc:getStringHeight("Ag")
+  local lines, cur = {}, ""
+  for wd in tostring(txt):gmatch("%S+") do
+    local try = cur == "" and wd or (cur .. " " .. wd)
+    if gc:getStringWidth(try) > W - 2 * PAD and cur ~= "" then lines[#lines + 1] = cur; cur = wd
+    else cur = try end
+  end
+  if cur ~= "" then lines[#lines + 1] = cur end
+  for i = 1, math.min(2, #lines) do
+    gc:drawString(lines[i], PAD, H - FOOTER_H + 1 + (i - 1) * lh, "top")
+  end
 end
 
 local function drawMenu()
@@ -187,7 +216,8 @@ local function drawMenu()
     gc:drawString(" " .. m.title, PAD, y, "top")
     y = y + LH
   end
-  drawFooter("Arrows=move  ENTER=select")
+  local m = MODULES[state.menuSel]
+  drawFooter((m.desc or m.title) .. ". Enter: open | Up/Down: choose")
 end
 
 local function drawInput()
@@ -217,11 +247,8 @@ local function drawInput()
   for line in ((f[3] or "") .. "\n"):gmatch("([^\n]*)\n") do
     if y < H - FOOTER_H - LH_SM then gc:drawString(line, PAD + 2, y, "top"); y = y + LH_SM end
   end
-  if state.inputError then
-    setC(COLORS.error); gc:setFont("sansserif", "b", FONT_SM)
-    gc:drawString(state.inputError, PAD, H - FOOTER_H - LH_SM - 1, "top")
-  end
-  drawFooter("ENTER=next  ESC=back  (" .. fi .. "/" .. nF .. ")")
+  drawFooter("Type " .. f[1]:gsub(":$", "") .. " (3,5 and 1/4 work too). Enter: " ..
+    (fi < nF and "next field" or "solve") .. " | Esc: " .. (fi > 1 and "previous field" or "menu"))
 end
 
 local function drawLines(lines, title, c)
@@ -243,7 +270,8 @@ local function drawLines(lines, title, c)
     end
     y = y + LH_SM
   end
-  drawFooter("Arrows=scroll (" .. first .. "-" .. last .. "/" .. #lines .. ")  ESC=menu")
+  local more = #lines > last and "Down: more (" .. first .. "-" .. last .. " of " .. #lines .. ") | " or ""
+  drawFooter(more .. "Enter or Esc: back to the menu")
 end
 
 -- ============================================================
@@ -258,7 +286,7 @@ local function startModule(i)
     state.screen = "viewer"
     return
   end
-  state.inputs, state.inputIdx, state.inputError = {}, 1, nil
+  state.inputs, state.inputIdx = {}, 1
   local prev = state.saved[i]
   state.untouched = {}
   for k, f in ipairs(m.fields) do
@@ -275,7 +303,9 @@ local function runSolver()
     local v = parseNum(state.inputs[k])
     if v == nil then
       state.inputIdx = k
-      state.inputError = "Invalid number in '" .. f[1] .. "'"
+      local typed = state.inputs[k] or ""
+      say((typed == "" and "'" .. f[1]:gsub(":$", "") .. "' is empty" or
+        "'" .. typed .. "' is not a number") .. ". Type a number, e.g. 2.5, 3,5 or 1/4", "error")
       return
     end
     values[k] = v
@@ -285,8 +315,10 @@ local function runSolver()
   local function L(s) out[#out + 1] = s or "" end
   -- pcall so a math error shows on screen instead of killing the app
   local ok, err = pcall(m.solve, values, L)
-  if not ok then L("---"); L(">> Error: " .. tostring(err)) end
+  if not ok then L("---"); L(">> Could not solve with these values. Check them and try again.") end
   state.result, state.scroll, state.screen = out, 0, "result"
+  if ok then say("Solved. Your values are kept for next time.", "ok")
+  else say("Could not solve: check the values (e.g. not all zero).", "error") end
 end
 
 -- ============================================================
@@ -306,6 +338,7 @@ function on.paint(g)
 end
 
 function on.arrowKey(key)
+  HINT.text = nil
   local s = state.screen
   if s == "menu" then
     if key == "up" and state.menuSel > 1 then state.menuSel = state.menuSel - 1 end
@@ -323,11 +356,11 @@ function on.arrowKey(key)
 end
 
 function on.enterKey()
+  HINT.text = nil
   local s = state.screen
   if s == "menu" then
     startModule(state.menuSel)
   elseif s == "input" then
-    state.inputError = nil
     if state.inputIdx < #MODULES[state.menuSel].fields then
       state.inputIdx = state.inputIdx + 1
     else
@@ -340,17 +373,18 @@ function on.enterKey()
 end
 
 function on.escapeKey()
+  HINT.text = nil
   if state.screen == "input" and state.inputIdx > 1 then
     state.inputIdx = state.inputIdx - 1
   else
     state.screen = "menu"
   end
-  state.inputError = nil
   platform.window:invalidate()
 end
 
 function on.charIn(ch)
   if state.screen ~= "input" then return end
+  HINT.text = nil
   local fi = state.inputIdx
   -- the first key typed in a field replaces its pre-filled value
   if state.untouched[fi] then state.inputs[fi] = ""; state.untouched[fi] = false end

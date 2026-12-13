@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "nspire": {
-      "command": "python",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/launch_server.py"]
+    "nspire-studio": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/nspire-studio.exe",
+      "args": ["--mcp"]
     }
   }
 }
