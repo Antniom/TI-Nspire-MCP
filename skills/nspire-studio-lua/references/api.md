@@ -20,8 +20,16 @@ A working summary of the TI-Nspire scripting API (TI-Nspire Scripting API Refere
 - Lua 5.1. Not available: `io`, `os`, `file`, `debug`, `dofile`, `loadfile`, `module`, `package.*`.
   No files, no clock other than `timer.getMilliSecCounter()`.
 - First line: `platform.apilevel = '2.0'` (documented as `platform.apiLevel`; both spellings appear
-  in scripts). Without it the script uses the level it was created with. Common choices: `'2.0'`
-  (wide compatibility, CX and CX II) or `'2.7'` (newest features, recent OS only).
+  in scripts). Without it, OS 6.x runs the script at 2.7; levels above 2.7 are capped at 2.7.
+  Common choices: `'2.0'` (wide compatibility, CX and CX II) or `'2.7'` (newest features, recent
+  OS only). Level 1.0 has no `require`. Features appear by level: `touch`, scroll height and
+  `isTabletModeRendering` 2.2; resource-only `image.new` 2.3; `setBackgroundColor` 2.5;
+  `string.pack/unpack`, `platform.getDeviceID`, `require "asi"` 2.7.
+- Modules come only through `require`: `require "color"` returns the colour table and creates the
+  global `color` (there is no `color` before it); `require "physics"` returns `true` and creates
+  `physics`; `require "strict"` returns `true`. Anything else: "module 'x' not found:".
+- `gc`, `platform.window` (metatable `Widget`) and D2Editor boxes are userdata, not tables: you
+  cannot add fields to them. There is no `gc:begin()`/`gc:finish()`.
 - Screen of a full page on the handheld: about 318 × 212 px. Always read the real size from
   `platform.window:width()/height()` inside `on.paint` or `on.resize`; split screens and the desktop
   software give other sizes.
@@ -79,7 +87,7 @@ There is no `on.keyDown`, `on.periodKey` or `on.negKey`: the period and the (−
 - `platform.window:invalidate([x,y,w,h])` — request a repaint. Call it after every state change;
   drawing outside `on.paint` is not possible.
 - `platform.window:width()/height()`, `platform.window:setFocus(bool)` (L2.0)
-- `platform.window:setBackgroundColor(0xRRGGBB)` (L2.4)
+- `platform.window:setBackgroundColor(0xRRGGBB)` (L2.5)
 - `platform.isColorDisplay()`, `platform.hw()` (L2.0), `platform.isDeviceModeRendering()`,
   `platform.isTabletModeRendering()` (L2.2)
 - `platform.withGC(fn, ...)` (L2.0) — run `fn(..., gc)` with a temporary gc, e.g. to measure text
@@ -109,18 +117,34 @@ There is no `on.keyDown`, `on.periodKey` or `on.negKey`: the period and the (−
 - Not usable during script loading or in `on.restore`; call it from event handlers.
 - `math.getEvalSettings()` / `math.setEvalSettings(t)` (L2.0) — angle mode, display digits, etc.
 - With CAS software `math.evalStr` can return exact/symbolic forms; non-CAS returns numbers.
+- On an error both return `nil, code` (a number): 960 undefined variable, 1090 function not defined,
+  1040 "needs the CAS". NSpire Studio models the CX II (non-CAS), which answers 1040 for `zeros`,
+  `solve`, `cSolve`, `cZeros`, `expand`, `cFactor`, `limit`, `taylor`, `deSolve`, `comDenom`,
+  `tCollect`, `tExpand`, `impDif`, `arcLen`, `series`, `dominantTerm`, `completeSquare`, `fMax`,
+  `fMin`, `polyCoeffs`, `polyDegree`, `polyQuotient`, `polyRemainder`, `polyGcd`, and `d()` is
+  undefined (960/1090). Use the numeric ones instead, which work on every model:
+  `polyRoots({1,-3,2})` or `polyRoots(x^2-3*x+2,x)` → `{1,2}`; `nSolve(x^2=2,x)` (optional bounds);
+  `nInt(f,x,a,b)` or `∫(f,x,a,b)`; `nDerivative(f,x=a[,2])` (exact when it can be: `nDerivative(x^2,x=1)`
+  = 2); `nDeriv(f,x=a)`; `nfMin/nfMax(f,x[,a,b])`; `expr|x=3 and y=2` to substitute.
+  Check `math.eval`'s result for nil before using it.
+- `math.random` with `math.randomseed(n)` gives the same sequence on TI and in NSpire Studio.
 
 ## 7. Timer, cursor, clipboard, document, toolpalette
 
 - `timer.start(seconds)` (≥ 0.01), `timer.stop()`, `on.timer()`;
   `timer.getMilliSecCounter()` for elapsed time. Only one timer per script. Calling `timer.start`
   inside `on.timer` is allowed only as its last statement.
-- `cursor.set(name)` ("default", "hand pointer", "crosshair", "hand open", "hand closed", …), `cursor.show()`,
+- `cursor.set(name)` ("default", "hand pointer", "crosshair", "hand open", "hand closed", "text",
+  "pointer", "zoom box", …; any other name is an error), `cursor.show()`,
   `cursor.hide()`.
 - `clipboard.addText(s)`, `clipboard.getText()`.
 - `document.markChanged()`.
-- `toolpalette.register({ {"Menu", {"Item", fn}, {"Item 2", fn}}, ... })` — the page's Menu key;
-  `fn(toolboxName, itemName)`. Call at top level (not in `on.paint`). Up to 15 menus × 30 items.
+- `toolpalette.register({ {"Menu", {"Item", fn}, {"Item 2", fn}}, ... })` — the page's Menu key
+  opens a numbered list of the menus; right/enter or the menu's digit opens its items; enter or the
+  item's digit calls `fn(menuName, itemName)`; esc/left go back. Disabled items are grey and skipped.
+  NSpire Studio draws this menu like TI; test it with `nspire_send_keys(["menu","down","right","enter"])`;
+  `fn(toolboxName, itemName)`. Call at top level: a palette registered inside a handler only takes
+  effect after that handler returns. `toolpalette.enable` before any palette is an error. Up to 15 menus × 30 items.
   `toolpalette.enable(menu, item, bool)`, `enableCut/Copy/Paste(bool)`.
 
 ## 8. Strings, images, classes, D2Editor
@@ -128,7 +152,10 @@ There is no `on.keyDown`, `on.periodKey` or `on.negKey`: the period and the (−
 - `string.uchar(n, ...)` → UTF-8 string, `string.usub(s, i, j)` UTF-8-aware substring,
   `string.split(s [, delim])`. Standard `string.*` only knows the 26 Latin letters for case/classes.
 - `image.new(data)` → image; `img:width()`, `img:height()`, `img:copy(w,h)` (scale),
-  `img:rotate(deg)` (L2.0). Draw with `gc:drawImage`.
+  `img:rotate(deg)` (L2.0). Draw with `gc:drawImage`. An image *string* works only below API 2.3;
+  from 2.3 on `image.new` takes only a resource (`_R.IMG.name`, added in TI's Script Editor), which
+  NSpire Studio cannot create — for images in a script made here, use `platform.apilevel = '2.2'`
+  or lower, or draw with `gc` shapes.
 - `class([parent])` — simple OOP: `Button = class(Widget)`; `function Button:init(...) end`;
   `Button(...)` creates an instance.
 - `D2Editor.newRichText()` — a native text box (text entry, math boxes):
@@ -140,6 +167,17 @@ There is no `on.keyDown`, `on.periodKey` or `on.negKey`: the period and the (−
 
 - `touch.enabled()`, `touch.showKeyboard(b)`, `touch.isKeyboardVisible()` (L2.2) — iPad app only;
   safe no-ops elsewhere.
-- `physics.*` (L2.0) — a Chipmunk 2D rigid-body engine: `physics.Space()`, `physics.Body(m, I)`,
-  `physics.CircleShape`, `PolyShape`, `SegmentShape`, joints/springs, `space:step(dt)`. Drive the
-  simulation from `on.timer`.
+- `physics.*` (L2.0, after `require "physics"`) — TI's binding of Chipmunk 5.3.4. NSpire Studio
+  runs the same engine, so trajectories, collisions and joints match the calculator.
+  - Classes are called: `physics.Vect(x, y)`, `physics.Body(mass, moment)`,
+    `physics.CircleShape(body, r, offsetVect)`, `physics.SegmentShape(body, a, b, r)`,
+    `physics.PolyShape(body, verts, offsetVect)`, `physics.Space()`, `physics.BB(l, b, r, t)`,
+    joints (`PinJoint`, `SlideJoint`, `PivotJoint`, `GrooveJoint`, `DampedSpring`,
+    `DampedRotarySpring`, `RotaryLimitJoint`, `RatchetJoint`, `GearJoint`, `SimpleMotor`).
+  - Mass/moment helpers and `INFINITY` are in `physics.misc` (`momentForCircle`, `momentForBox`,
+    `momentForPoly`, `momentForSegment`).
+  - `space:addBody`, `addShape`, `addStaticShape`, `addConstraint`, `step(dt)`, `setGravity(v)`,
+    `setDamping`, `addCollisionHandler(a, b, begin, preSolve, postSolve, separate)`,
+    `pointQuery`, `segmentQuery`, `segmentQueryFirst`, `rehashStatic`.
+  - Setters return the object, so calls chain: `body:setPos(v):setVel(w)`.
+  - Drive the simulation from `on.timer` (`space:step(1/30)` per tick), then `invalidate()`.

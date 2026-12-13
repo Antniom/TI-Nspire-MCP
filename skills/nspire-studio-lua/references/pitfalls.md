@@ -20,6 +20,13 @@ Lessons from real TI-Nspire CX study apps and from running scripts in the deskto
 - **Using `gc` outside `on.paint`.** Store state, invalidate, and draw everything in `on.paint`.
   Use `platform.withGC` if you need to measure text elsewhere.
 - **`math.eval` during load or in `on.restore`.** Not available there; call it from an event handler.
+- **CAS functions on a non-CAS calculator.** `math.eval("zeros(x^2-3*x+2,x)")` returns `nil, 1040` on
+  a CX II (non-CAS); a program that prints the result shows "nil". Use `polyRoots`, `nSolve`, `nInt`,
+  `nDerivative`, `nfMin/nfMax` (see api.md §6) and always handle a nil result.
+- **Slow handlers.** The handheld runs Lua far slower than a PC. NSpire Studio's results carry a
+  `speed` field: an estimate (uncalibrated) of how long the heaviest handler takes on a CX II, with a
+  warning past 0.5 s or when `on.timer` can't keep up with `timer.start`. Spread heavy work over timer
+  ticks, cache `math.eval` results, and avoid per-pixel `math.eval` in `on.paint`.
 - **Font sizes.** On the handheld only 7, 9, 10, 11, 12 and 24 exist. A size 8 that looks fine on the
   desktop gets substituted on the calculator and text may overlap.
 - **Unavailable libraries.** No `io`, `os`, `debug`, `package`, `dofile`, `loadfile`. `os.time()` and
@@ -74,3 +81,19 @@ Lessons from real TI-Nspire CX study apps and from running scripts in the deskto
   Console pane for `print` output and errors.
 - `platform.registerErrorHandler` (L2.0) can show errors on screen instead of a dialog.
 - `print(...)` goes to the Script Editor console only, never to the page.
+
+## physics (checked on a CX II)
+
+- **Static ground:** a shape made with a `nil` body is fixed in place. Add it with
+  `space:addStaticShape(shape)`; `shape:body()` stays `nil`. Bodies resting on it never fall
+  asleep on TI.
+- **PolyShape winding:** vertices must go clockwise, or TI errors "polygon is concave or has a
+  reversed winding". Fewer than 3 vertices: "bad argument #2 to 'PolyShape' (number of vertices
+  must be >= 3)".
+- **segmentQuery** calls your function twice for every shape it hits; count hits by shape, not by
+  calls. `pointQuery` calls it once.
+- **Collision callbacks:** `begin` and `preSolve` must return `true` to keep the collision;
+  returning nothing rejects it. An error inside a callback propagates out of `space:step`.
+- **Vect** has `+`, `-`, unary `-` and `==` only; scale with `v:mult(k)`, not `v*k`.
+- **Infinity prints as `9ᴇ999`** on TI (`tostring(math.huge)` and `string.format("%g", ...)`
+  give `9` + TI's ᴇ glyph + `999`); NaN prints as `undef`. Don't parse those strings as numbers.

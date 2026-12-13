@@ -8,6 +8,9 @@
 -- Grid:  arrows move, Enter edits, digits type, Enter/arrow commits,
 --        Esc cancels, buttons add/remove rows.
 -- Text tabs: up/down scroll (w/s too on the "Copy" tab).
+-- Hint bar: the bottom line of every screen says what to do right now
+-- (each tab's hint(), changing with the selected cell) and, after an
+-- action, what happened (say(text, "ok"|"error")).
 -------------------------------------------------------------------
 
 platform.apilevel = '2.0'
@@ -25,6 +28,36 @@ local function setColor(gc, c) gc:setColorRGB(c[1], c[2], c[3]) end
 
 local function invalidate()
   if platform and platform.window then platform.window:invalidate() end
+end
+
+-- ======================== HINT BAR ========================
+-- Bottom of every screen. Shows feedback from the last action (say) or,
+-- when there is none, the active tab's hint(app): what the keys do here and
+-- what the selected thing means. Feedback clears on the next key or tap.
+local HINT = { text = nil, kind = "info" }
+local HINT_COLORS = { info = { 30, 60, 120 }, ok = { 0, 110, 40 }, error = { 190, 0, 0 } }
+local function say(text, kind) HINT.text, HINT.kind = text, kind or "ok" end
+
+-- Draws the bar on the bottom of a W x H window; returns its height.
+local function drawHintBar(gc, W, H, text, kind)
+  gc:setFont("sansserif", "r", 9)
+  local words, lines, cur = {}, {}, ""
+  for wd in tostring(text or ""):gmatch("%S+") do words[#words + 1] = wd end
+  for _, wd in ipairs(words) do
+    local try = cur == "" and wd or (cur .. " " .. wd)
+    if gc:getStringWidth(try) > W - 8 and cur ~= "" then lines[#lines + 1] = cur; cur = wd
+    else cur = try end
+  end
+  if cur ~= "" then lines[#lines + 1] = cur end
+  while #lines > 2 do table.remove(lines) end -- keep hints short: 2 lines at most
+  local lh = gc:getStringHeight("Ag")
+  local bh = math.max(1, #lines) * lh + 2
+  gc:setColorRGB(232, 236, 244); gc:fillRect(0, H - bh, W, bh)
+  gc:setColorRGB(150, 160, 180); gc:drawLine(0, H - bh, W, H - bh)
+  local c = HINT_COLORS[kind] or HINT_COLORS.info
+  gc:setColorRGB(c[1], c[2], c[3])
+  for i, l in ipairs(lines) do gc:drawString(l, 4, H - bh + 1 + (i - 1) * lh, "top") end
+  return bh
 end
 
 -- Hit-test stack: render() registers clickable boxes, mouseDown looks them up.
@@ -135,10 +168,19 @@ function ui.newApp(tabs)
       setColor(gc, ui.colors.text); drawInBox(gc, t.title, (i - 1) * tw + 4, 0, self.tabHeight)
     end
 
-    local cx, cy = self.padding, self.tabHeight + self.padding
-    local cw, ch = self.width - 2 * self.padding, self.height - cy - self.padding
     local t = self:tab()
-    if t.render then t:render(gc, cx, cy, cw, ch, self) return end
+    local hint = HINT.text or (t.hint and t:hint(self)) or "[ ]: change tab"
+    local hintH = drawHintBar(gc, self.width, self.height, hint, HINT.text and HINT.kind or "info")
+    gc:setFont("sansserif", "r", 10); setColor(gc, ui.colors.text)
+    local cx, cy = self.padding, self.tabHeight + self.padding
+    local cw, ch = self.width - 2 * self.padding, self.height - cy - self.padding - hintH
+    if t.render then
+      gc:clipRect("set", 0, 0, self.width, self.height - hintH)
+      t:render(gc, cx, cy, cw, ch, self)
+      gc:clipRect("reset")
+      return
+    end
+    gc:clipRect("set", 0, 0, self.width, self.height - hintH)
 
     local lines = self.cachedLines[self.active]
     if not lines then
@@ -166,6 +208,7 @@ function ui.newApp(tabs)
         gc:drawString(wl, cx, y, "top")
       end
     end
+    gc:clipRect("reset")
   end
 
   function app:scroll(d)
@@ -173,6 +216,7 @@ function ui.newApp(tabs)
   end
 
   function app:keyDown(key)
+    HINT.text = nil
     local t = self:tab()
     if t.handleKey and t:handleKey(key, self) then self:clearCache(); invalidate() return end
     if key == keys.left then self.active = math.max(1, self.active - 1)
@@ -183,6 +227,7 @@ function ui.newApp(tabs)
   end
 
   function app:charIn(ch)
+    HINT.text = nil
     if ch == "]" or ch == "t" or ch == "T" then
       self.active = (self.active % #self.tabs) + 1; invalidate() return
     elseif ch == "[" then
@@ -198,11 +243,13 @@ function ui.newApp(tabs)
   end
 
   function app:escapeKey()
+    HINT.text = nil
     local t = self:tab()
     if t.escapeKey and t:escapeKey(self) then self:clearCache(); invalidate() end
   end
 
   function app:mouseDown(x, y)
+    HINT.text = nil
     if y <= self.tabHeight then
       local i = math.floor(x / math.floor(self.width / #self.tabs)) + 1
       if i >= 1 and i <= #self.tabs then self.active = i; invalidate() return end
@@ -280,8 +327,7 @@ end
 local MAX_ROWS = 8
 
 local function defaultState()
-  return { rows = { { x = 0, y = 0, w = 1 }, { x = 4, y = 0, w = 1 }, { x = 0, y = 3, w = 2 } },
-    message = "Arrows move, Enter edits." }
+  return { rows = { { x = 0, y = 0, w = 1 }, { x = 4, y = 0, w = 1 }, { x = 0, y = 3, w = 2 } } }
 end
 
 local state = defaultState()
@@ -308,7 +354,7 @@ end
 local function numberSetter(field, check)
   return function(row, text)
     local v = asNum(text, nil)
-    if v == nil then return false, "Not a number." end
+    if v == nil then return false, "\"" .. text .. "\" is not a number. Type digits, e.g. 2.5" end
     if check then
       local ok, msg = check(v)
       if not ok then return false, msg end
@@ -320,10 +366,14 @@ local function numberSetter(field, check)
 end
 
 local grid = newGrid({
-  { label = "x", w = 50, get = function(r) return state.rows[r].x end, set = numberSetter("x") },
-  { label = "y", w = 50, get = function(r) return state.rows[r].y end, set = numberSetter("y") },
+  -- hint: what this column means, its unit and an example; shown in the hint bar when selected.
+  { label = "x", w = 50, get = function(r) return state.rows[r].x end, set = numberSetter("x"),
+    hint = "x of the point (m), e.g. 4" },
+  { label = "y", w = 50, get = function(r) return state.rows[r].y end, set = numberSetter("y"),
+    hint = "y of the point (m), e.g. 3" },
   { label = "weight", w = 60, get = function(r) return state.rows[r].w end,
-    set = numberSetter("w", function(v) return v >= 0, "Weight must be >= 0." end) },
+    set = numberSetter("w", function(v) return v >= 0, "Weight can't be negative: use 0 or more." end),
+    hint = "how much the point counts (0 or more), e.g. 2" },
 })
 
 local dataTab = { title = "Data" }
@@ -335,18 +385,26 @@ function dataTab:render(gc, x, y, w, h, app)
   local bx = x + w - 104
   drawButton(gc, bx, y, 50, 18, "+Row"); addHit("add", bx, y, 50, 18)
   drawButton(gc, bx + 54, y, 50, 18, "-Row"); addHit("rem", bx + 54, y, 50, 18)
-  gc:setFont("sansserif", "r", 9); gc:setColorRGB(30, 90, 180)
-  gc:drawString(state.message or "", x, y + 18, "top")
-  gc:clipRect("set", x, y + 34, w, h - 34)
-  gridDraw(gc, grid, x, y + 34, "Rows:", #state.rows)
+  gc:clipRect("set", x, y + 22, w, h - 22)
+  gridDraw(gc, grid, x, y + 22, "Rows:", #state.rows)
   gc:clipRect("reset")
+end
+
+-- What to do right now on this tab: changes with editing and the selected column.
+function dataTab:hint(app)
+  local col = grid.cols[grid.selCol]
+  if grid.edit ~= nil then
+    return "Typing " .. col.label .. ": " .. col.hint .. ". Enter: save | Esc: cancel"
+  end
+  return "Row " .. grid.selRow .. ", " .. col.label .. ": " .. col.hint ..
+    ". Enter: edit | Arrows: move | [ ]: tabs"
 end
 
 function dataTab:handleKey(key, app)
   if grid.edit ~= nil then
     local ok, msg = gridCommit(grid)
-    if not ok then state.message = msg return true end
-    state.message = "Cell updated."
+    if not ok then say(msg, "error") return true end
+    say("Saved. Results updated on the Result tab.", "ok")
     if key == keys.enter then return true end
   end
   local r, c = grid.selRow, grid.selCol
@@ -382,7 +440,7 @@ function dataTab:backspaceKey(app)
 end
 
 function dataTab:escapeKey(app)
-  if grid.edit ~= nil then grid.edit = nil; state.message = "Edit cancelled." return true end
+  if grid.edit ~= nil then grid.edit = nil; say("Edit cancelled: the old value is kept.", "info") return true end
   return false
 end
 
@@ -392,11 +450,16 @@ function dataTab:handleMouseDown(x, y, app)
   if hit.id == "cell" then
     if grid.edit ~= nil then gridCommit(grid) end
     grid.selRow, grid.selCol = hit.data.row, hit.data.col
-  elseif hit.id == "add" and #state.rows < MAX_ROWS then
-    state.rows[#state.rows + 1] = { x = 0, y = 0, w = 1 }
-  elseif hit.id == "rem" and #state.rows > 1 then
-    state.rows[#state.rows] = nil
-    grid.selRow = math.min(grid.selRow, #state.rows)
+  elseif hit.id == "add" then
+    if #state.rows >= MAX_ROWS then say("At most " .. MAX_ROWS .. " rows.", "error")
+    else state.rows[#state.rows + 1] = { x = 0, y = 0, w = 1 }; say("Row " .. #state.rows .. " added.", "ok") end
+  elseif hit.id == "rem" then
+    if #state.rows <= 1 then say("Keep at least 1 row.", "error")
+    else
+      state.rows[#state.rows] = nil
+      grid.selRow = math.min(grid.selRow, #state.rows)
+      say("Last row removed.", "ok")
+    end
   end
   publishResults()
 end
@@ -416,6 +479,7 @@ end
 
 local resultTab = { title = "Result" }
 function resultTab:getLines() return resultLines() end
+function resultTab:hint() return "Up/Down: scroll | [ ]: tabs | Inputs are on the Data tab" end
 
 -- Everything on one scrollable page (handy to copy out by hand).
 local copyTab = { title = "Copy" }
@@ -428,6 +492,7 @@ function copyTab:getLines()
   for _, l in ipairs(resultLines()) do lines[#lines + 1] = l end
   return lines
 end
+function copyTab:hint() return "Everything on one page to copy | Up/Down or w/s: scroll | [ ]: tabs" end
 function copyTab:charIn(ch, app)
   if ch == "s" or ch == "S" then app:scroll(app.lineHeight) return true end
   if ch == "w" or ch == "W" then app:scroll(-app.lineHeight) return true end

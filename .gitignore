@@ -1,10 +1,2 @@
-﻿.venv/
-docs/generated/
-__pycache__/
-*.pyc
-*.png
-.pytest_cache/
-logs/
-smoke_out/
-templates_src/
 dist/
+*.plugin
